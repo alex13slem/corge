@@ -5,7 +5,8 @@ import {
   constantTimeEqualBytes,
   readRequestHeader,
   readTruncatedResponseText,
-  resolveEnvScopedKey
+  resolveEnvScopedKey,
+  type HeaderSource
 } from '../utils'
 import type {
   HmacVerifyResult,
@@ -112,11 +113,23 @@ export const signHmacRequest = (opts: {
   }
 }
 
+export const isHonoContext = (source: Context<AppEnv> | HeaderSource): source is Context<AppEnv> =>
+  !(source instanceof Headers) &&
+  'req' in source &&
+  typeof source.req === 'object' &&
+  source.req !== null &&
+  'header' in source.req &&
+  typeof source.req.header === 'function' &&
+  'method' in source.req &&
+  typeof source.req.method === 'string' &&
+  'url' in source.req &&
+  typeof source.req.url === 'string'
+
 export const verifyHmacRequest = (opts: {
   method: string
   url: string
   rawBody: string
-  headers: Context<AppEnv> | Headers | Record<string, string | undefined>
+  headers: Context<AppEnv> | HeaderSource
   secret: string | undefined
   spec: WebhookHmacSpec
   nowMs?: number
