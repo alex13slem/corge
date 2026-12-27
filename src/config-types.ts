@@ -330,6 +330,7 @@ export interface CorgeConfig {
   }
   tasks: {
     useCloudTasks: boolean
+    inMemory?: boolean
     defaultShardsCount: number
     batchCreateSize: number
     maxAttempts: number

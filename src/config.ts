@@ -73,6 +73,7 @@ export const CORGE_CONFIG: CorgeConfig = {
   },
   tasks: {
     useCloudTasks: Boolean(process.env.K_SERVICE),
+    inMemory: false,
     defaultShardsCount: 20,
     batchCreateSize: 100,
     maxAttempts: 3,

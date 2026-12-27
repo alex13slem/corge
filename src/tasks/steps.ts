@@ -419,8 +419,8 @@ export class TaskStepsEngine {
     const flush = (): Promise<PromiseSettledResult<unknown>[]> => this.#flushSteps(s)
     const step: StepFn = <T>(name: string, fnOrSpec: StepSpec<T>, options?: StepOptions<T>): Promise<T> =>
       this.#executeSingleStep(s, flush, nextStepKey(name), fnOrSpec, options)
-    const compensate = (): Promise<void> =>
-      s.docRef ? runSerializedCompensation(s.docRef.id, () => executeCompensateState(s)) : executeCompensateState(s)
+    const compKey = s.docRef?.id ?? (s.wfCtx?.taskId !== 'inline' ? s.wfCtx?.taskId : undefined)
+    const compensate = (): Promise<void> => (compKey ? runSerializedCompensation(compKey, () => executeCompensateState(s)) : executeCompensateState(s))
 
     const runner: StepRunner = Object.assign(step, {
       map: <T, R>(name: string, items: readonly T[], fn: (item: T, index: number, ctx: StepContext) => Promise<R>, options?: StepMapOptions<T, R>): Promise<R[]> =>
