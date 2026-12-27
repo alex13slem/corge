@@ -5,7 +5,7 @@ import type { AttachmentTypesMap } from '../attachments'
 import type { AppBindings, DbRole, RateLimitConfig } from '../config'
 import { entryId, fileRef, type EntryId, type FileRef } from '../db'
 import type { Corge } from '../index'
-import type { AuthLevel } from '../router'
+import type { AuthLevel, CallerAuthInfo } from '../router'
 
 export type VectorValue = ReturnType<typeof FieldValue.vector>
 
@@ -174,7 +174,7 @@ export interface WorkflowToolSpec {
   execute: (
     input: any,
     userId: EntryId,
-    opts?: { signal?: AbortSignal; role?: DbRole; scopes?: readonly string[] }
+    opts?: { signal?: AbortSignal; role?: DbRole; scopes?: readonly string[]; callerAuth?: CallerAuthInfo }
   ) => Promise<unknown>
 }
 

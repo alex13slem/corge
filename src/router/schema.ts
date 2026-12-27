@@ -235,6 +235,7 @@ export interface CorgeAppInit {
   cloudTasks?: CloudTasksMap
   webhooks?: WebhookTargetsMap
   resolveCallerScopes?: CallerScopesResolver
+  mcpAuthResolver?: CallerAuthResolver
 }
 
 export const defineRoute = <C extends RouteConfig<any, any, any, any>>(config: C): C => ({ mcp: false, ...config })

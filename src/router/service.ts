@@ -24,10 +24,10 @@ import { isScopeMatch, withEnvIsDev } from '../utils'
 import { createCloudFunctions } from './functions'
 import {
   buildCallerAuthFromContext, buildUnifiedToolSchema, isRespondAsyncPreferred, mergeCorgeAndDomainRoutes,
-  resolveAllowedCorsOrigin, RouterGuardEngine, splitUnifiedToolInput
+  resolveAllowedCorsOrigin, resolveEffectiveCallerScopes, resolveMcpCaller, RouterGuardEngine, splitUnifiedToolInput
 } from './guard'
 import type {
-  CallerAuthInfo, CallerScopesResolver, CorgeAppInit, CorgeRouteId, RouteConfig, RouteExecutionContext,
+  CallerAuthInfo, CallerAuthResolver, CallerScopesResolver, CorgeAppInit, CorgeRouteId, RouteConfig, RouteExecutionContext,
   RouteMode, WorkflowRegistryEntry
 } from './schema'
 
@@ -188,9 +188,14 @@ export class RouterService {
         ...(cfg.scopes ? { scopes: cfg.scopes } : {}), ...(paramKeys.size > 0 ? { preserveKeys: [...paramKeys] } : {}),
         execute: (inp, u, toolOpts) => {
           const r = toolOpts?.role ?? this.#corge.internals.auth.resolveUserRole(u)
+          const callerAuth = toolOpts?.callerAuth
+            ? { ...toolOpts.callerAuth, ...(toolOpts.scopes !== undefined ? { scopes: [...toolOpts.scopes] } : {}) }
+            : toolOpts?.scopes !== undefined
+              ? { kind: (r === 'admin' ? 'admin' : u ? 'user' : 'anon') as CallerAuthInfo['kind'], userId: u, role: r, scopes: [...toolOpts.scopes] }
+              : undefined
           return invoke(inp, u, undefined, toolOpts?.role, {
             ...(toolOpts?.signal ? { signal: toolOpts.signal } : {}),
-            ...(toolOpts?.scopes !== undefined ? { callerAuth: { kind: r === 'admin' ? 'admin' : u ? 'user' : 'anon', userId: u, role: r, scopes: [...toolOpts.scopes] } } : {}),
+            ...(callerAuth ? { callerAuth } : {}),
             fromTool: true
           })
         }
@@ -330,12 +335,10 @@ export class RouterService {
       if (!needsRawBody && cfg.input && method !== 'get') rawInput = await c.req.json().catch(() => ({}))
       if (cfg.scopes?.length && role !== 'admin' && userId !== CORGE_CONFIG.auth.adminUserId && !callerAuth?.scopes && resolveCallerScopes) {
         const callerCorge = this.#corge.withState({ env: c.env, userId, role })
-        const scopes = await this.#corge.internals.context.run({ env: c.env, userId, role }, () =>
-          Promise.resolve(resolveCallerScopes({ userId, role, c, corge: callerCorge, signal: c.req.raw.signal }))
-        )
+        const scopes = await resolveEffectiveCallerScopes({ corge: this.#corge, c, userId, role, callerCorge, resolveCallerScopes })
         callerAuth = {
           ...(callerAuth ?? { kind: userId ? 'user' : 'anon', userId, role }),
-          scopes: [...scopes]
+          scopes: [...(scopes ?? [])]
         }
       }
       const wait = !(cfg.mode === 'workflow' && isRespondAsyncPreferred(c))
@@ -348,7 +351,8 @@ export class RouterService {
     isDev: boolean,
     allRoutes: Record<string, RouteConfig>,
     routeInvokers: Map<RouteConfig, WorkflowRegistryEntry['invoke']>,
-    resolveCallerScopes?: CallerScopesResolver
+    resolveCallerScopes?: CallerScopesResolver,
+    mcpAuthResolver?: CallerAuthResolver
   ): Hono<AppEnv> => {
     const app = new Hono<AppEnv>().basePath('/api')
     app.use('*', async (c, next) => {
@@ -370,18 +374,12 @@ export class RouterService {
     for (const r of Object.values(allRoutes)) this.#mountRoute(app, r, routeInvokers.get(r)!, resolveCallerScopes)
 
     app.all('/mcp', async (c) => {
-      const userId = await this.authenticateRequest(c, { path: '/mcp', auth: 'user' })
-      const role = this.#corge.internals.auth.resolveUserRole(userId, c.get('userRole') as DbRole | undefined)
-      const callerCorge = this.#corge.withState({ env: c.env, userId, role })
-      const callerScopes = resolveCallerScopes
-        ? await this.#corge.internals.context.run({ env: c.env, userId, role }, () =>
-            Promise.resolve(resolveCallerScopes({ userId, role, c, corge: callerCorge, signal: c.req.raw.signal }))
-          )
-        : role === 'admin' || userId === CORGE_CONFIG.auth.adminUserId
-          ? ['*']
-          : undefined
+      const { userId, role, callerScopes, callerCorge, callerAuth } = await resolveMcpCaller({
+        corge: this.#corge, c, authenticateRequest: this.authenticateRequest, applyRateLimit: this.applyRateLimit,
+        mcpAuthResolver, resolveCallerScopes
+      })
       return mcpRoute(c.req.raw, userId, this.#corge.internals.context.getMcpTools(), {
-        callerScopes, signal: c.req.raw.signal, role, corge: callerCorge
+        callerScopes, ...(callerAuth ? { callerAuth } : {}), signal: c.req.raw.signal, role, corge: callerCorge
       })
     })
     return app
@@ -437,8 +435,8 @@ export class RouterService {
     this.#registerInternalWorkflow(workflowRegistry, PAYMENT_METER_RETRY_WORKFLOW, 'Internal durable payment overage meter ingestion retry task.', this.#corge.internals.payments.buildMeterRetryWorkflowEntry())
     this.#corge.internals.workflows.registerRuntime(workflowRegistry)
 
-    const app = this.#createHonoApp(false, allRoutes, routeInvokers, init.resolveCallerScopes)
-    const devApp = this.#createHonoApp(true, allRoutes, routeInvokers, init.resolveCallerScopes)
+    const app = this.#createHonoApp(false, allRoutes, routeInvokers, init.resolveCallerScopes, init.mcpAuthResolver)
+    const devApp = this.#createHonoApp(true, allRoutes, routeInvokers, init.resolveCallerScopes, init.mcpAuthResolver)
     const functions = createCloudFunctions(this.#corge, app, devApp, workflowRegistry)
     return { app, devApp, functions, workflowRegistry, agents: this.#corge.internals.registry.getRegisteredAgents() }
   }

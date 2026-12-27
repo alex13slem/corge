@@ -8,7 +8,7 @@ import type { Corge } from '../index'
 import { constantTimeEqual, readRequestHeader } from '../utils'
 import { CORGE_ROUTE_DEFAULTS } from './defaults'
 import { buildUnifiedToolSchema, RouterIdempotencyEngine, splitUnifiedToolInput, type UnifiedToolSchemaResult } from './idempotency'
-import type { AuthLevel, BaseRouteConfig, CallerAuthInfo, CorgeRouteId, CorgeRouteOverrides, RouteConfig } from './schema'
+import type { AuthLevel, BaseRouteConfig, CallerAuthInfo, CallerAuthResolver, CallerScopesResolver, CorgeRouteId, CorgeRouteOverrides, RouteConfig } from './schema'
 
 export { buildUnifiedToolSchema, splitUnifiedToolInput, type UnifiedToolSchemaResult }
 
@@ -43,6 +43,60 @@ export const buildCallerAuthFromContext = (
     ...(c?.get('authorizationDetails') ? { authorizationDetails: c.get('authorizationDetails') } : {})
   }
   return override ? { ...base, ...override } : base
+}
+
+export const resolveEffectiveCallerScopes = async (opts: {
+  corge: Corge; c: Context<AppEnv>; userId: EntryId; role: DbRole; callerCorge: Corge
+  existingScopes?: readonly string[]; resolveCallerScopes?: CallerScopesResolver
+}): Promise<readonly string[] | undefined> => {
+  if (opts.existingScopes !== undefined) return opts.existingScopes
+  if (opts.resolveCallerScopes) {
+    return opts.corge.internals.context.run({ env: opts.c.env, userId: opts.userId, role: opts.role }, () =>
+      Promise.resolve(opts.resolveCallerScopes!({ userId: opts.userId, role: opts.role, c: opts.c, corge: opts.callerCorge, signal: opts.c.req.raw.signal }))
+    )
+  }
+  return opts.role === 'admin' || opts.userId === CORGE_CONFIG.auth.adminUserId ? ['*'] : undefined
+}
+
+export const resolveMcpCaller = async (opts: {
+  corge: Corge; c: Context<AppEnv>
+  authenticateRequest: RouterGuardEngine['authenticateRequest']
+  applyRateLimit: RouterGuardEngine['applyRateLimit']
+  mcpAuthResolver?: CallerAuthResolver; resolveCallerScopes?: CallerScopesResolver
+}): Promise<{ userId: EntryId; role: DbRole; callerScopes?: readonly string[]; callerCorge: Corge; callerAuth?: CallerAuthInfo }> => {
+  const { corge, c, authenticateRequest, applyRateLimit, mcpAuthResolver, resolveCallerScopes } = opts
+  let userId: EntryId
+  let role: DbRole
+  let callerAuth: CallerAuthInfo | undefined
+  if (mcpAuthResolver) {
+    applyRateLimit(c, CORGE_CONFIG.limits.httpIp)
+    const rawBody = c.req.method === 'GET' || c.req.method === 'HEAD' ? '' : await c.req.raw.clone().text().catch(() => '')
+    const baseCorge = corge.withState({ env: c.env, userId: '', role: 'anon' })
+    const resolved = await corge.internals.context.run({ env: c.env, userId: '', role: 'anon' }, () =>
+      Promise.resolve(mcpAuthResolver({ c, rawBody, corge: baseCorge }))
+    )
+    if (!resolved || resolved.kind === 'anon' || resolved.role === 'anon' || (!resolved.userId && resolved.kind !== 'service')) {
+      return corge.errors.httpError(401, 'Unauthorized', 'UNAUTHORIZED')
+    }
+    userId = resolved.userId
+    role = resolved.role
+    callerAuth = resolved
+    c.set('userId', userId)
+    c.set('userRole', role)
+    const rateKey = userId || (resolved.provider ? `service:${resolved.provider}` : '')
+    if (rateKey) applyRateLimit(c, { path: '/mcp', auth: 'user' }, rateKey)
+  } else {
+    userId = await authenticateRequest(c, { path: '/mcp', auth: 'user' })
+    role = corge.internals.auth.resolveUserRole(userId, c.get('userRole') as DbRole | undefined)
+  }
+  const callerCorge = corge.withState({ env: c.env, userId, role })
+  const callerScopes = await resolveEffectiveCallerScopes({
+    corge, c, userId, role, callerCorge, existingScopes: callerAuth?.scopes, resolveCallerScopes
+  })
+  if (callerAuth && callerAuth.scopes === undefined && callerScopes !== undefined) {
+    callerAuth = { ...callerAuth, scopes: [...callerScopes] }
+  }
+  return { userId, role, callerScopes, callerCorge, callerAuth }
 }
 
 export const isMasterKey = (bearer?: string, expected?: string): boolean => {
