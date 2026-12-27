@@ -24,7 +24,7 @@ const extractHeadingSlugs = (markdown: string): Set<string> => {
   const counts = new Map<string, number>()
   let inFence = false
 
-  for (const line of markdown.split('\n')) {
+  for (const line of markdown.split(/\r?\n/)) {
     if (line.trimStart().startsWith('```')) {
       inFence = !inFence
       continue
@@ -44,7 +44,7 @@ const extractHeadingSlugs = (markdown: string): Set<string> => {
 const findBrokenAnchors = (markdown: string): Array<{ line: number; link: string; anchor: string }> => {
   const slugs = extractHeadingSlugs(markdown)
   const broken: Array<{ line: number; link: string; anchor: string }> = []
-  const lines = markdown.split('\n')
+  const lines = markdown.split(/\r?\n/)
   let inFence = false
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -124,6 +124,11 @@ describe('Corge v5.0.0 — Offline SPEC & README Drift CI Gate', () => {
   test('README.md has zero broken internal markdown anchors', () => {
     const broken = findBrokenAnchors(readmeMd)
     assert.deepEqual(broken, [], `Broken internal anchors in README.md: ${JSON.stringify(broken)}`)
+  })
+
+  test('findBrokenAnchors handles CRLF line endings', () => {
+    const crlfMd = '# Overview\r\n\r\nSee [Overview](#overview)\r\n'
+    assert.deepEqual(findBrokenAnchors(crlfMd), [])
   })
 
   test('live CORGE_ROUTE_DEFAULTS count, route IDs, and tool exposure match docs/SPEC.md', () => {
@@ -301,7 +306,7 @@ describe('Corge v5.0.0 — Offline SPEC & README Drift CI Gate', () => {
     }
 
     const findOversizedMethods = (relPath: string, src: string, maxLoc = 75): string[] => {
-      const lines = maskCode(src).split('\n')
+      const lines = maskCode(src).split(/\r?\n/)
       const hits: string[] = []
       let depth = 0
       for (let i = 0; i < lines.length; i++) {
@@ -391,7 +396,7 @@ describe('Corge v5.0.0 — Offline SPEC & README Drift CI Gate', () => {
     for (const file of prodFiles) {
       const rel = file.slice(ROOT_DIR.length + 1)
       const content = readFileSync(file, 'utf8')
-      const lineCount = content.split('\n').length
+      const lineCount = content.split(/\r?\n/).length
       if (lineCount > 450) oversized.push(`${rel} (${lineCount} lines)`)
       oversizedMethods.push(...findOversizedMethods(rel, content, 75))
       if (/\bas\s+(?:any|never)\b|@ts-ignore|@ts-expect-error/.test(content)) {
