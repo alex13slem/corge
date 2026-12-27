@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CorgeConfig } from '../config'
-import { buildConsumerApp, getCorgeRootDir, probeConsumerConfig } from './builder'
+import { buildConsumerApp, getCorgeRootDir, probeConsumerConfig, resolveCliCommand } from './builder'
 import { provisionCorgeGcpInfra, type FirestoreDatabaseEdition } from './gcp-provision'
 
 const FIREBASE_TOOLS_VERSION = 'firebase-tools@14'
@@ -328,7 +328,8 @@ const signalExitCode = (sig: NodeJS.Signals): number => DEPLOY_SIGNALS.find(([s]
 
 const runDeployProcess = (cmd: string, args: string[], cwd: string, onForceExit: () => void): Promise<number> =>
   new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, stdio: 'inherit' })
+    const resolved = resolveCliCommand(cmd, args)
+    const child = spawn(resolved.command, resolved.args, { cwd, stdio: 'inherit' })
     let receivedSignal: NodeJS.Signals | null = null
     let killTimer: ReturnType<typeof setTimeout> | undefined
     const cleanup = () => {
