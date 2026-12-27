@@ -189,8 +189,8 @@ export const mergeFirestoreRules = (baseRules: string, customRules: string): str
   const dbVar = targetBound?.varName
   let snippet = [
     '    // --- @corgelabs/corge base rules (auto-merged) ---',
-    ...missingHelpers.map((h) => h.block.split('\n').map((l) => `    ${l.trimStart()}`).join('\n')),
-    ...missingMatches.map((m) => m.block.split('\n').map((l) => `    ${l.trimStart()}`).join('\n')),
+    ...missingHelpers.map((h) => h.block.split(/\r?\n/).map((l) => `    ${l.trimStart()}`).join('\n')),
+    ...missingMatches.map((m) => m.block.split(/\r?\n/).map((l) => `    ${l.trimStart()}`).join('\n')),
     '    // --- end @corgelabs/corge base rules ---'
   ].join('\n\n')
   if (dbVar && dbVar !== 'database') snippet = snippet.replace(/\$\(database\)/g, `$(${dbVar})`)
@@ -208,7 +208,7 @@ export const mergeStorageRules = (baseRules: string, customRules: string): strin
   if (missingMatches.length === 0) return customRules
   const snippet = [
     '    // --- @corgelabs/corge base storage rules (auto-merged) ---',
-    ...missingMatches.map((m) => m.block.split('\n').map((l) => `    ${l.trimStart()}`).join('\n')),
+    ...missingMatches.map((m) => m.block.split(/\r?\n/).map((l) => `    ${l.trimStart()}`).join('\n')),
     '    // --- end @corgelabs/corge base storage rules ---'
   ].join('\n\n')
   return injectRulesSnippet(customRules, allBounds, snippet)
