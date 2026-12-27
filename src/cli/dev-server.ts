@@ -15,6 +15,7 @@ const devBootstrapPlugin = (cwd: string): Plugin => ({
 
     b.onLoad({ filter: /^virtual:corge-dev-entry$/, namespace: 'corge-dev' }, () => ({
       contents: [
+        // Resolved by corgeAliasPlugin (src/cli/builder.ts): consumer cwd first, then @corgelabs/corge realpath root (pnpm-safe).
         "import { serve } from '@hono/node-server'",
         "import { devApp } from './src/index'",
         'const rawPort = Number(process.env.PORT)',
