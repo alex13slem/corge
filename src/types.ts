@@ -88,6 +88,7 @@ export type {
   CircuitBreakerRecord,
   CircuitBreakerStateName,
   ErrorBody,
+  HeaderSource,
   HttpErrorOptions,
   SingleflightOptions
 } from './utils'

@@ -9,6 +9,7 @@ export const corgeCodeRoutes: Record<'code.search' | 'code.execute', Partial<Rou
         userId,
         role,
         ...(callerAuth.scopes ? { callerScopes: callerAuth.scopes } : {}),
+        callerAuth,
         signal
       })
   },
@@ -19,6 +20,7 @@ export const corgeCodeRoutes: Record<'code.search' | 'code.execute', Partial<Rou
         userId,
         role,
         ...(callerAuth.scopes ? { callerScopes: callerAuth.scopes } : {}),
+        callerAuth,
         signal
       })
   }

@@ -4,6 +4,7 @@ import { CORGE_CONFIG, type AppEnv } from '../config'
 import { collectionRegistry, getEffectiveRbac } from '../db'
 import type { Corge } from '../index'
 import { CORGE_ROUTE_DEFAULTS, type BaseRouteConfig } from '../router'
+import { rethrowTaskError } from './memory'
 import {
   signalTaskBody,
   type RouteIntrospectionItem,
@@ -200,7 +201,7 @@ export const buildTaskStatusRoute = () => ({
       )
     }
     if (status.status === 'errored') {
-      return corge.errors.httpError(502, status.error ?? 'Workflow task failed', 'WORKFLOW_ERROR')
+      return rethrowTaskError(corge.errors, status)
     }
     if (status.status === 'cancelled') {
       return corge.errors.httpError(409, status.error ?? 'Workflow task cancelled', 'TASK_CANCELLED')

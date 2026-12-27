@@ -4,13 +4,16 @@ import { Timestamp, type DocumentReference, type Firestore } from 'firebase-admi
 import { CORGE_CONFIG, type AppBindings, type DbRole } from '../config'
 import type { EntryId } from '../db'
 import type { Corge } from '../index'
-import type { RouteMode } from '../router'
+import type { CallerAuthInfo, RouteMode } from '../router'
 import { resolveTargetRole, withEnvIsDev, type Duration } from '../utils'
 import type {
   ActiveTaskExecution, ActiveWorkflowStore, DispatchWorkflowOptions, ExecuteWorkflowTaskOptions,
-  StepRunner, TaskRecord, TaskYieldSignal, WorkflowContext, WorkflowRuntimeEntry, WorkflowTaskPayload
+  StepRunner, TaskProgressUpdate, TaskRecord, TaskYieldSignal, WorkflowContext, WorkflowRuntimeEntry, WorkflowTaskPayload
 } from './schema'
-import { assertInMemoryTasksAllowed, classifyInMemoryError, createInMemoryTaskId, createLinkedAbortController, runInMemoryDispatch } from './memory'
+import {
+  assertInMemoryTasksAllowed, createInMemoryTaskId, extractTaskErrorMeta, rethrowTaskError,
+  runInMemoryDispatch, runInlineWorkflowLoop
+} from './memory'
 import type { TaskStepsEngine } from './steps'
 import {
   claimTaskEpochTx, commitTaskCompensatingTx, commitTaskCompletionTx, commitTaskErrorTx,
@@ -19,7 +22,9 @@ import {
 } from './utils'
 import type { TaskWatcherEngine } from './watcher'
 
-type TaskOwnerCtx = { wfCtx: WorkflowContext; step: StepRunner; env: AppBindings; userId: EntryId; userRole: DbRole }
+type TaskOwnerCtx = {
+  wfCtx: WorkflowContext; step: StepRunner; env: AppBindings; userId: EntryId; userRole: DbRole; callerAuth?: CallerAuthInfo
+}
 
 interface TaskCommitBase {
   db: Firestore; docRef: DocumentReference; taskId: string; claimedEpoch: number
@@ -28,6 +33,7 @@ interface TaskCommitBase {
 }
 
 const activeTaskExecutions = new Map<string, ActiveTaskExecution>()
+const activeTaskKey = (taskId: string, isDev = false): string => `${isDev ? 'd' : 'p'}:${taskId}`
 const workflowStorage = new AsyncLocalStorage<ActiveWorkflowStore>()
 let activeRegistry: Record<string, WorkflowRuntimeEntry> = {}
 
@@ -61,29 +67,34 @@ export class TaskWorkerEngine {
   runWithWorkflowContext = <T>(store: ActiveWorkflowStore, fn: () => Promise<T>): Promise<T> =>
     workflowStorage.run(store, fn)
 
-  runInOwnerContext = <T>(
-    ctx: { wfCtx: WorkflowContext; step: StepRunner; env: AppBindings; userId: EntryId; userRole: DbRole },
-    fn: () => Promise<T>
-  ): Promise<T> =>
-    this.runWithWorkflowContext({ workflow: ctx.wfCtx, step: ctx.step, env: ctx.env }, () =>
-      this.#corge.internals.context.run({ env: ctx.env, userId: ctx.userId, role: ctx.userRole, step: ctx.step }, fn)
+  runInOwnerContext = <T>(ctx: TaskOwnerCtx, fn: () => Promise<T>): Promise<T> =>
+    this.runWithWorkflowContext(
+      { workflow: ctx.wfCtx, step: ctx.step, env: ctx.env, ...(ctx.callerAuth ? { callerAuth: ctx.callerAuth } : {}) },
+      () =>
+        this.#corge.internals.context.run(
+          {
+            env: ctx.env, userId: ctx.callerAuth ? ctx.callerAuth.userId : ctx.userId,
+            role: ctx.userRole, step: ctx.step, ...(ctx.callerAuth ? { callerAuth: ctx.callerAuth } : {})
+          },
+          fn
+        )
     )
 
-  registerActiveTaskExecution = (exec: ActiveTaskExecution): void => {
-    activeTaskExecutions.set(exec.taskId, exec)
+  registerActiveTaskExecution = (exec: ActiveTaskExecution, isDev = Boolean(exec.env.isDev)): void => {
+    activeTaskExecutions.set(activeTaskKey(exec.taskId, isDev), exec)
   }
 
-  unregisterActiveTaskExecution = (taskId: string, step?: StepRunner): void => {
-    const existing = activeTaskExecutions.get(taskId)
-    if (existing && (!step || existing.step === step)) activeTaskExecutions.delete(taskId)
+  unregisterActiveTaskExecution = (taskId: string, step?: StepRunner, isDev = false): void => {
+    const key = activeTaskKey(taskId, isDev)
+    const existing = activeTaskExecutions.get(key)
+    if (existing && (!step || existing.step === step)) activeTaskExecutions.delete(key)
   }
 
-  getActiveTaskExecution = (taskId: string): ActiveTaskExecution | undefined => activeTaskExecutions.get(taskId)
+  getActiveTaskExecution = (taskId: string, isDev = false): ActiveTaskExecution | undefined =>
+    activeTaskExecutions.get(activeTaskKey(taskId, isDev)) ??
+    (!CORGE_CONFIG.tasks.inMemory ? activeTaskExecutions.get(activeTaskKey(taskId, !isDev)) : undefined)
 
-  registerRuntime = (registry: Record<string, WorkflowRuntimeEntry>): void => {
-    activeRegistry = registry
-  }
-
+  registerRuntime = (registry: Record<string, WorkflowRuntimeEntry>): void => { activeRegistry = registry }
   getRuntime = (): { registry: Record<string, WorkflowRuntimeEntry> } => ({ registry: activeRegistry })
 
   invokeChildWorkflow = async (
@@ -94,13 +105,9 @@ export class TaskWorkerEngine {
     const timeout: Duration | undefined =
       options?.timeout ?? (wf.deadlineSeconds !== undefined ? `${wf.deadlineSeconds}s` : undefined)
     return this.dispatch<unknown, unknown>(targetName, wf.runTask, input, {
-      mode: wf.mode,
-      ...(timeout !== undefined ? { timeout } : {}),
-      ...(options?.dedupeKey ? { dedupeKey: options.dedupeKey } : {}),
-      ...(options?.signal ? { signal: options.signal } : {}),
-      wait: options?.wait !== false,
-      userId: this.#corge.userId,
-      userRole: this.#corge.role
+      mode: wf.mode, ...(timeout !== undefined ? { timeout } : {}),
+      ...(options?.dedupeKey ? { dedupeKey: options.dedupeKey } : {}), ...(options?.signal ? { signal: options.signal } : {}),
+      wait: options?.wait !== false, userId: this.#corge.userId, userRole: this.#corge.role
     })
   }
 
@@ -109,43 +116,25 @@ export class TaskWorkerEngine {
     if (res.status === 'cancelled') {
       return this.#corge.errors.httpError(409, res.error ?? 'Workflow task cancelled', 'TASK_CANCELLED')
     }
-    if (res.nonRetryable) return this.#corge.errors.httpError(400, res.error, res.errorCode ?? 'NON_RETRYABLE_ERROR')
-    return this.#corge.errors.httpError(502, res.error, 'WORKFLOW_ERROR')
+    return rethrowTaskError(this.#corge.errors, res)
   }
 
-  #dispatchInline = async <I, O>(
+  #dispatchInline = <I, O>(
     workflowName: string, mode: RouteMode, deadline: number, userId: EntryId, userRole: DbRole,
-    fn: (input: I, step: StepRunner) => Promise<O>, params: I, signal?: AbortSignal, taskId = 'inline'
-  ): Promise<O> => {
-    const env = this.#corge.env
-    const now = Date.now()
-    const { controller, dispose } = createLinkedAbortController(signal)
-    const wfCtx: WorkflowContext = {
-      taskId, workflowName, attempt: 1, startedAt: now, deadlineMs: now + deadline * 1000, signal: controller.signal
+    fn: (input: I, step: StepRunner) => Promise<O>, params: I,
+    inlineOpts?: {
+      signal?: AbortSignal; taskId?: string; claimedEpoch?: number
+      callerAuth?: CallerAuthInfo; onProgress?: (u: TaskProgressUpdate) => void
     }
-    const step = this.#steps.createStepRunner(mode, undefined, {}, undefined, {
-      isDev: env.isDev, workflowContext: wfCtx, canYield: false
+  ): Promise<O> =>
+    runInlineWorkflowLoop({
+      workflowName, mode, deadline, env: this.#corge.env, userId, userRole, fn, params, errors: this.#corge.errors,
+      createStepRunner: (m, o) => this.#steps.createStepRunner(m, undefined, {}, undefined, o),
+      runInOwnerContext: this.runInOwnerContext,
+      registerActive: this.registerActiveTaskExecution,
+      unregisterActive: this.unregisterActiveTaskExecution,
+      ...inlineOpts
     })
-    const ownerCtx = { wfCtx, step, env, userId, userRole }
-    if (taskId !== 'inline') this.registerActiveTaskExecution({ taskId, step, controller, claimedEpoch: 0, env, userId, userRole, wfCtx })
-    try {
-      return await this.runInOwnerContext(ownerCtx, async () => {
-        const result = await fn(params, step)
-        await drainStepCommitHooks(step)
-        return result
-      })
-    } catch (err) {
-      await this.runInOwnerContext(ownerCtx, () => step.compensate())
-      if (this.#corge.errors.isCorgeHttpException(err)) throw err
-      if (err instanceof this.#corge.errors.NonRetryableError) {
-        return this.#corge.errors.httpError(400, err.message, err.code ?? 'NON_RETRYABLE_ERROR')
-      }
-      return this.#corge.errors.httpError(502, err instanceof Error ? err.message : String(err), 'WORKFLOW_ERROR')
-    } finally {
-      dispose()
-      if (taskId !== 'inline') this.unregisterActiveTaskExecution(taskId, step)
-    }
-  }
 
   #initOrReuseTaskDoc = async <O>(
     db: Firestore, docRef: DocumentReference, deterministicId: string | undefined,
@@ -199,67 +188,64 @@ export class TaskWorkerEngine {
     workflowName: string, fn: (input: I, step: StepRunner) => Promise<O>, params: I, opts?: DispatchWorkflowOptions
   ): Promise<O> => {
     const env = this.#corge.env
+    const isDev = Boolean(env.isDev)
     const mode = opts?.mode ?? 'workflow'
     const regWf = activeRegistry[workflowName]
-    const explicitDeadline = opts?.timeout
-      ? Math.max(15, Math.ceil(this.#corge.errors.parseDuration(opts.timeout, CORGE_CONFIG.tasks.defaultDeadlineSeconds * 1000) / 1000))
-      : regWf?.deadlineSeconds
-    const deadline = resolveTaskDeadline(explicitDeadline)
+    const deadline = resolveTaskDeadline(
+      opts?.timeout
+        ? Math.max(15, Math.ceil(this.#corge.errors.parseDuration(opts.timeout, CORGE_CONFIG.tasks.defaultDeadlineSeconds * 1000) / 1000))
+        : regWf?.deadlineSeconds
+    )
     const useQueue = mode !== 'rest' && CORGE_CONFIG.tasks.useCloudTasks
     const userId = opts?.userId ?? this.#corge.userId ?? CORGE_CONFIG.auth.adminUserId
-    const userRole = resolveTargetRole(this.#corge.userId, this.#corge.role, opts?.userId, opts?.userRole, (uid) =>
-      this.#corge.internals.auth.resolveUserRole(uid)
+    const userRole = resolveTargetRole(this.#corge.userId, this.#corge.role, opts?.userId, opts?.userRole, (u) =>
+      this.#corge.internals.auth.resolveUserRole(u)
     )
-
     const deterministicId = opts?.dedupeKey
       ? `dedupe_${createHash('sha256').update(`${workflowName}:${userId}:${opts.dedupeKey}`).digest('hex').slice(0, 24)}`
       : undefined
     if (CORGE_CONFIG.tasks.inMemory) {
       assertInMemoryTasksAllowed(CORGE_CONFIG.tasks.useCloudTasks, (m) => this.#corge.errors.httpError(500, m, 'TASKS_CONFIG_ERROR'))
       const taskId = createInMemoryTaskId(deterministicId)
-      const classifyError = (err: unknown) => classifyInMemoryError(err, this.#corge.errors.isCorgeHttpException, this.#corge.errors.isNonRetryableError)
       return runInMemoryDispatch({
-        taskId, workflowName, userId, userRole, ttlMs: CORGE_CONFIG.tasks.ttlMs, wait: opts?.wait !== false, classifyError,
-        run: () => this.#dispatchInline(workflowName, mode, deadline, userId, userRole, fn, params, opts?.signal, taskId),
-        onForbidden: () => this.#corge.errors.httpError(403, 'Forbidden', 'FORBIDDEN'), onCancelled: () => this.#corge.errors.httpError(409, 'Workflow task cancelled', 'TASK_CANCELLED')
+        taskId, workflowName, userId, userRole, isDev, ttlMs: CORGE_CONFIG.tasks.ttlMs, wait: opts?.wait !== false,
+        ...(opts?.maxWaitMs !== undefined ? { maxWaitMs: opts.maxWaitMs } : {}), ...(opts?.signal ? { signal: opts.signal } : {}),
+        classifyError: (err) => extractTaskErrorMeta(err, this.#corge.errors),
+        run: ({ epoch, onProgress }) =>
+          this.#dispatchInline(workflowName, mode, deadline, userId, userRole, fn, params, {
+            taskId, claimedEpoch: epoch, ...(opts?.callerAuth ? { callerAuth: opts.callerAuth } : {}), onProgress
+          }),
+        onForbidden: () => this.#corge.errors.httpError(403, 'Forbidden', 'FORBIDDEN'),
+        onCancelled: () => this.#corge.errors.httpError(409, 'Workflow task cancelled', 'TASK_CANCELLED')
       })
     }
     if (!useQueue && opts?.wait !== false && !deterministicId && opts?.maxWaitMs === undefined) {
-      return this.#dispatchInline(workflowName, mode, deadline, userId, userRole, fn, params, opts?.signal)
+      return this.#dispatchInline(workflowName, mode, deadline, userId, userRole, fn, params, {
+        ...(opts?.signal ? { signal: opts.signal } : {}), ...(opts?.callerAuth ? { callerAuth: opts.callerAuth } : {})
+      })
     }
-    const db = this.#corge.db.firestore(env.isDev)
-
+    const db = this.#corge.db.firestore(isDev)
     const docRef = deterministicId ? db.collection('_tasks').doc(deterministicId) : db.collection('_tasks').doc()
     const taskId = docRef.id
     const keepAlive = Boolean(deterministicId || opts?.wait === false || opts?.maxWaitMs !== undefined)
     const initRes = await this.#initOrReuseTaskDoc<O>(db, docRef, deterministicId, workflowName, params, userId, userRole)
     if (initRes.settled) {
-      return opts?.wait === false
-        ? ({ taskId } as unknown as O)
-        : await this.#steps.maybeHydrateStepValue<O>(initRes.response, taskId, Boolean(env.isDev))
+      return opts?.wait === false ? ({ taskId } as unknown as O) : this.#steps.maybeHydrateStepValue<O>(initRes.response, taskId, isDev)
     }
-
     const payload: WorkflowTaskPayload = {
-      taskId, workflowName, params: (params ?? {}) as Record<string, unknown>, isDev: Boolean(env.isDev), expectedEpoch: initRes.expectedEpoch
+      taskId, workflowName, params: (params ?? {}) as Record<string, unknown>, isDev, expectedEpoch: initRes.expectedEpoch
     }
     const dispatchFn = () =>
       useQueue
         ? this.#watcher.enqueueBatched(payload, deadline)
-        : this.execute(payload, {
-            ...activeRegistry,
-            [workflowName]: { mode, deadlineSeconds: deadline, runTask: (p, s) => fn(p as I, s) }
-          })
-
+        : this.execute(payload, { ...activeRegistry, [workflowName]: { mode, deadlineSeconds: deadline, runTask: (p, s) => fn(p as I, s) } })
     if (opts?.wait === false) {
       if (initRes.shouldDispatch) await this.#enqueueAsyncOrMarkError(docRef, useQueue, dispatchFn)
       return { taskId } as unknown as O
     }
-
     const record = await this.#watcher.watchTask<O>(taskId, {
-      isDev: Boolean(env.isDev), docRef, workflowName, hedgeable: Boolean(regWf?.hedgeable),
-      keepAlive, timeoutMs: CORGE_CONFIG.tasks.timeoutMs,
-      ...(opts?.maxWaitMs !== undefined ? { maxWaitMs: opts.maxWaitMs } : {}),
-      ...(opts?.signal ? { signal: opts.signal } : {}),
+      isDev, docRef, workflowName, hedgeable: Boolean(regWf?.hedgeable), keepAlive, timeoutMs: CORGE_CONFIG.tasks.timeoutMs,
+      ...(opts?.maxWaitMs !== undefined ? { maxWaitMs: opts.maxWaitMs } : {}), ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(initRes.shouldDispatch ? { dispatch: dispatchFn } : {})
     })
     return this.#unwrapTaskRecord(record)
@@ -319,10 +305,7 @@ export class TaskWorkerEngine {
   #commitErrorAndCompensate = async (
     opts: TaskCommitBase & { err: unknown; step: StepRunner; env: AppBindings; wfCtx: WorkflowContext }
   ): Promise<void> => {
-    const error = opts.err instanceof Error ? opts.err.message : String(opts.err)
-    const nonRetryable = opts.err instanceof this.#corge.errors.NonRetryableError
-    const errorCode =
-      opts.err instanceof this.#corge.errors.NonRetryableError ? (opts.err.code ?? 'NON_RETRYABLE_ERROR') : undefined
+    const errMeta = extractTaskErrorMeta(opts.err, this.#corge.errors)
     const compensatingEpoch = await commitTaskCompensatingTx(opts.db, opts.docRef, opts.taskId, opts.claimedEpoch, opts.expiresAt)
     const compWfCtx: WorkflowContext = { ...opts.wfCtx, signal: new AbortController().signal }
     try {
@@ -333,9 +316,7 @@ export class TaskWorkerEngine {
     } catch (compErr) {
       console.error(`[tasks] compensation failed on ${opts.taskId}:`, compErr)
     }
-    await commitTaskErrorTx(
-      opts.db, opts.docRef, opts.baseMeta, opts.taskId, compensatingEpoch, error, nonRetryable, errorCode, opts.steps, opts.expiresAt
-    )
+    await commitTaskErrorTx(opts.db, opts.docRef, opts.baseMeta, opts.taskId, compensatingEpoch, errMeta, opts.steps, opts.expiresAt)
   }
 
   #runSingleAttempt = async (
@@ -360,7 +341,7 @@ export class TaskWorkerEngine {
       isDev, signals, workflowContext: wfCtx, canYield, claimedEpoch, abortController: controller, compensatedSteps
     })
     const ownerCtx = { wfCtx, step, env, userId, userRole }
-    this.registerActiveTaskExecution({ taskId, step, controller, claimedEpoch, env, userId, userRole, wfCtx })
+    this.registerActiveTaskExecution({ taskId, step, controller, claimedEpoch, env, userId, userRole, wfCtx }, isDev)
     const hbTimer = startTaskHeartbeatTimer(db, docRef, taskId, claimedEpoch, expiresAt, controller)
     let releaseLeaseOnEscape = true
     try {
@@ -403,7 +384,7 @@ export class TaskWorkerEngine {
     } finally {
       clearInterval(hbTimer)
       if (releaseLeaseOnEscape) await releaseTaskLeaseTx(db, docRef, claimedEpoch, expiresAt).catch(() => {})
-      this.unregisterActiveTaskExecution(taskId, step)
+      this.unregisterActiveTaskExecution(taskId, step, isDev)
     }
   }
 

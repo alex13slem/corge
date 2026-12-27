@@ -41,7 +41,10 @@ export class TasksService {
     if (!data) throw this.#corge.errors.httpError(404, 'Task not found', 'NOT_FOUND')
     const caller = this.#corge.caller
     if (!caller || caller.role === 'admin' || caller.userId === CORGE_CONFIG.auth.adminUserId) return
-    if (typeof data.userId !== 'string' || !data.userId || data.userId !== caller.userId) {
+    const callerAuth = this.#corge.internals.context.getState()?.callerAuth
+    const effectiveCallerId =
+      caller.userId || (callerAuth?.kind === 'service' ? `svc:${callerAuth.provider ?? 'service'}` : '')
+    if (typeof data.userId !== 'string' || !data.userId || data.userId !== effectiveCallerId) {
       throw this.#corge.errors.httpError(403, 'Forbidden', 'FORBIDDEN')
     }
   }
@@ -55,9 +58,10 @@ export class TasksService {
   #abortAndCompensateActive = async (
     taskId: string,
     nextEpoch: number,
+    isDev: boolean,
     preActiveExec?: ReturnType<TaskWorkerEngine['getActiveTaskExecution']>
   ): Promise<void> => {
-    const activeExec = preActiveExec ?? this.#worker.getActiveTaskExecution(taskId)
+    const activeExec = preActiveExec ?? this.#worker.getActiveTaskExecution(taskId, isDev)
     if (!activeExec) return
     activeExec.controller.abort(
       new StaleWorkerEpochError(`Task ${taskId} cancelled by caller`, {
@@ -81,13 +85,13 @@ export class TasksService {
     if (!isSafeFirestoreDocId(taskId)) {
       return this.#corge.errors.httpError(400, 'Invalid taskId', 'VALIDATION_ERROR')
     }
+    const isDev = Boolean(this.#corge.env.isDev)
     if (CORGE_CONFIG.tasks.inMemory) {
       this.#assertInMemoryAllowed()
-      const mem = getInMemoryTask(taskId)
+      const mem = getInMemoryTask(taskId, isDev)
       this.#assertTaskOwnership(mem ? { ...mem } : undefined)
       return mem as TaskStatusRecord<O>
     }
-    const isDev = Boolean(this.#corge.env.isDev)
     const snap = await this.#corge.db.firestore(isDev).collection('_tasks').doc(taskId).get()
     const data = snap.exists ? (snap.data() as Record<string, unknown>) : undefined
     this.#assertTaskOwnership(data)
@@ -108,7 +112,11 @@ export class TasksService {
       ...('response' in data! ? { response: response as O } : {}),
       ...(typeof data!.error === 'string' ? { error: data!.error } : {}),
       ...(data!.nonRetryable === true ? { nonRetryable: true } : {}),
+      ...(typeof data!.errorStatus === 'number' ? { errorStatus: data!.errorStatus } : {}),
       ...(typeof data!.errorCode === 'string' ? { errorCode: data!.errorCode } : {}),
+      ...(data!.errorBody && typeof data!.errorBody === 'object'
+        ? { errorBody: data!.errorBody as Record<string, unknown> }
+        : {}),
       ...(typeof data!.createdAt === 'string' ? { createdAt: data!.createdAt } : {}),
       ...(typeof data!.updatedAt === 'string' ? { updatedAt: data!.updatedAt } : {})
     }
@@ -157,13 +165,13 @@ export class TasksService {
     if (containsClaimCheckKey(payload)) {
       return this.#corge.errors.httpError(400, 'Reserved field "__claimCheck" is not allowed in signal payload', 'BAD_REQUEST')
     }
+    const isDev = Boolean(this.#corge.env.isDev)
     if (CORGE_CONFIG.tasks.inMemory) {
       this.#assertInMemoryAllowed()
-      const mem = getInMemoryTask(taskId)
+      const mem = getInMemoryTask(taskId, isDev)
       this.#assertTaskOwnership(mem ? { ...mem } : undefined)
       return this.#corge.errors.httpError(501, 'Task signals are not supported in tasks.inMemory mode', 'NOT_IMPLEMENTED')
     }
-    const isDev = Boolean(this.#corge.env.isDev)
     const db = this.#corge.db.firestore(isDev)
     const docRef = db.collection('_tasks').doc(taskId)
 
@@ -267,17 +275,17 @@ export class TasksService {
     if (!isSafeFirestoreDocId(taskId)) {
       return this.#corge.errors.httpError(400, 'Invalid taskId', 'VALIDATION_ERROR')
     }
+    const isDev = Boolean(this.#corge.env.isDev)
     if (CORGE_CONFIG.tasks.inMemory) {
       this.#assertInMemoryAllowed()
-      const preActiveExec = this.#worker.getActiveTaskExecution(taskId)
-      const res = cancelInMemoryTask(taskId, CORGE_CONFIG.tasks.ttlMs, this.#assertTaskOwnership)
-      if (!res.alreadyTerminal) await this.#abortAndCompensateActive(taskId, res.nextEpoch, preActiveExec)
+      const preActiveExec = this.#worker.getActiveTaskExecution(taskId, isDev)
+      const res = cancelInMemoryTask(taskId, CORGE_CONFIG.tasks.ttlMs, this.#assertTaskOwnership, isDev)
+      if (!res.alreadyTerminal) await this.#abortAndCompensateActive(taskId, res.nextEpoch, isDev, preActiveExec)
       return { taskId, status: res.status }
     }
-    const isDev = Boolean(this.#corge.env.isDev)
     const db = this.#corge.db.firestore(isDev)
     const docRef = db.collection('_tasks').doc(taskId)
-    const preActiveExec = this.#worker.getActiveTaskExecution(taskId)
+    const preActiveExec = this.#worker.getActiveTaskExecution(taskId, isDev)
 
     const txResult = await db.runTransaction(async (tx) => {
       const snap = await tx.get(docRef)
@@ -308,7 +316,7 @@ export class TasksService {
 
     if (txResult.alreadyTerminal) return { taskId, status: txResult.status }
 
-    await this.#abortAndCompensateActive(taskId, txResult.nextEpoch, preActiveExec)
+    await this.#abortAndCompensateActive(taskId, txResult.nextEpoch, isDev, preActiveExec)
 
     const freshSnap = await docRef.get().catch(() => null)
     const freshData = (freshSnap?.data() as Record<string, unknown> | undefined) ?? txResult.data

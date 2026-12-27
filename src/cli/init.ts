@@ -20,7 +20,7 @@ export const runTypeCheck = (cwd = process.cwd()): void => {
   const tscBin = resolveTscBin(cwd)
   const resolved = tscBin
     ? { command: process.execPath, args: [tscBin, '--noEmit'] }
-    : resolveCliCommand('npx', ['tsc', '--noEmit'])
+    : resolveCliCommand('npx', ['-y', '-p', 'typescript', 'tsc', '--noEmit'])
   const res = spawnSync(resolved.command, resolved.args, { cwd, stdio: 'inherit' })
   if (res.error) console.error(res.error.message)
   process.exitCode = res.status ?? 1

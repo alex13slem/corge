@@ -13,7 +13,7 @@ import {
 } from '../db'
 import type { SendEmailInput } from '../emails'
 import type { Corge as CorgeClient } from '../index'
-import type { CallerScopesResolver, RouteConfig, WorkflowRegistryEntry } from '../router'
+import type { CallerAuthInfo, CallerScopesResolver, RouteConfig, WorkflowRegistryEntry } from '../router'
 import { resolveTargetRole, withEnvIsDev } from '../utils'
 import { buildCodeSearchResult, isRouteCallableInCodeMode } from './dts'
 import { prepareSandboxSource, runCodeInWasmSandbox } from './sandbox'
@@ -225,17 +225,14 @@ export class CodeModeService {
 
   search = async (
     input: CodeSearchInput = {},
-    opts?: { userId?: EntryId; role?: DbRole; callerScopes?: readonly string[]; signal?: AbortSignal }
+    opts?: { userId?: EntryId; role?: DbRole; callerScopes?: readonly string[]; callerAuth?: CallerAuthInfo; signal?: AbortSignal }
   ): Promise<CodeSearchResult> => {
     const userId = opts?.userId ?? this.#corge.userId
     const role = this.#resolveTargetRole(userId, opts?.role)
-    const scopes = await this.resolveScopes(userId, role, opts?.callerScopes, opts?.signal)
+    const scopes = await this.resolveScopes(userId, role, opts?.callerScopes ?? opts?.callerAuth?.scopes, opts?.signal)
     return buildCodeSearchResult({
-      input,
-      role,
-      scopes,
-      routes: routeRuntimeState.routes.values(),
-      sdkNamespaces: this.#allowedSdkNamespaces(role, userId)
+      input, role, scopes, ...(opts?.callerAuth ? { callerAuth: opts.callerAuth } : {}),
+      routes: routeRuntimeState.routes.values(), sdkNamespaces: this.#allowedSdkNamespaces(role, userId)
     })
   }
 
@@ -261,12 +258,8 @@ export class CodeModeService {
   #makeRpcDispatcher = (
     scopedClient: CorgeClient,
     ctx: {
-      userId: EntryId
-      role: DbRole
-      scopes: readonly string[]
-      isDev: boolean
-      chainDepth: number
-      signal: AbortSignal
+      userId: EntryId; role: DbRole; scopes: readonly string[]; callerAuth?: CallerAuthInfo
+      isDev: boolean; chainDepth: number; signal: AbortSignal
     }
   ) => (rpcPath: string, args: unknown[]): Promise<unknown> => {
     if (rpcPath === 'call') {
@@ -292,7 +285,7 @@ export class CodeModeService {
     const { timeoutMs, cpuTimeoutMs } = resolveExecutionTimeouts(cfg, input.timeoutMs, opts?.timeoutMs)
     const runAbort = new AbortController()
     const effectiveSignal = opts?.signal ? AbortSignal.any([opts.signal, runAbort.signal]) : runAbort.signal
-    const scopes = await this.resolveScopes(userId, role, opts?.callerScopes, effectiveSignal)
+    const scopes = await this.resolveScopes(userId, role, opts?.callerScopes ?? opts?.callerAuth?.scopes, effectiveSignal)
     const scopedEnv = withEnvIsDev(this.#corge.env, isDev)
     const scopedClient = this.#corge.withState({
       env: scopedEnv,
@@ -301,12 +294,8 @@ export class CodeModeService {
       taskChainDepth: chainDepth
     })
     const dispatchRpc = this.#makeRpcDispatcher(scopedClient, {
-      userId,
-      role,
-      scopes,
-      isDev,
-      chainDepth,
-      signal: effectiveSignal
+      userId, role, scopes, ...(opts?.callerAuth ? { callerAuth: opts.callerAuth } : {}),
+      isDev, chainDepth, signal: effectiveSignal
     })
 
     try {
@@ -357,12 +346,8 @@ export class CodeModeService {
     routeName: string,
     args: Record<string, unknown>,
     ctx: {
-      userId: EntryId
-      role: DbRole
-      scopes: readonly string[]
-      chainDepth: number
-      signal?: AbortSignal
-      isDev: boolean
+      userId: EntryId; role: DbRole; scopes: readonly string[]; callerAuth?: CallerAuthInfo
+      chainDepth: number; signal?: AbortSignal; isDev: boolean
     }
   ): Promise<unknown> => {
     const rt = routeRuntimeState.routes.get(routeName)
@@ -376,7 +361,7 @@ export class CodeModeService {
         'FORBIDDEN'
       )
     }
-    if (!isRouteCallableInCodeMode(rt, ctx.role, ctx.scopes)) {
+    if (!isRouteCallableInCodeMode(rt, ctx.role, ctx.scopes, ctx.callerAuth)) {
       return this.#corge.errors.httpError(
         403,
         `Forbidden: caller lacks permission to invoke route "${routeName}"`,
@@ -384,19 +369,12 @@ export class CodeModeService {
       )
     }
     const step = this.#corge.internals.workflows.createStepRunner('rest')
+    const callerAuth: CallerAuthInfo = ctx.callerAuth
+      ? { ...ctx.callerAuth, scopes: [...ctx.scopes] }
+      : { kind: ctx.role === 'admin' ? 'admin' : ctx.userId ? 'user' : 'anon', userId: ctx.userId, role: ctx.role, scopes: [...ctx.scopes] }
     return this.#corge.internals.context.run(
       { env: withEnvIsDev(this.#corge.env, ctx.isDev), userId: ctx.userId, role: ctx.role, step, taskChainDepth: ctx.chainDepth },
-      () =>
-        rt.invoke(args, ctx.userId, undefined, ctx.role, {
-          ...(ctx.signal ? { signal: ctx.signal } : {}),
-          callerAuth: {
-            kind: ctx.role === 'admin' ? 'admin' : ctx.userId ? 'user' : 'anon',
-            userId: ctx.userId,
-            role: ctx.role,
-            scopes: [...ctx.scopes]
-          },
-          fromTool: true
-        })
+      () => rt.invoke(args, ctx.userId, undefined, ctx.role, { ...(ctx.signal ? { signal: ctx.signal } : {}), callerAuth, fromTool: true })
     )
   }
 

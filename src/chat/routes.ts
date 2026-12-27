@@ -5,6 +5,7 @@ import { codeExecuteInput, codeSearchInput } from '../code'
 import { CORGE_CONFIG, type AppEnv, type DbRole, type McpMode } from '../config'
 import type { EntryId } from '../db'
 import type { Corge } from '../index'
+import type { CallerAuthInfo } from '../router'
 import { isScopeMatch } from '../utils'
 import { listOpenaiModelsService, openaiCompletionsService } from './openai'
 import {
@@ -19,6 +20,7 @@ import { sanitizeToolInputSchema } from './utils'
 export interface McpRouteOptions {
   corge: Corge
   callerScopes?: readonly string[]
+  callerAuth?: CallerAuthInfo
   signal?: AbortSignal
   role?: DbRole
   mode?: McpMode
@@ -43,9 +45,11 @@ const registerWorkflowMcpTools = (
   userId: EntryId,
   role: DbRole,
   effectiveScopes: readonly string[] | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  callerAuth?: CallerAuthInfo
 ): void => {
-  const isAuthed = Boolean(userId) && userId !== 'anon' && role !== 'anon'
+  const isAuthed =
+    (callerAuth?.kind === 'service' && role !== 'anon') || (Boolean(userId) && userId !== 'anon' && role !== 'anon')
   for (const [name, toolSpec] of mcpTools) {
     if (toolSpec.mcp !== true) continue
     if (toolSpec.auth === 'admin' && role !== 'admin') continue
@@ -74,7 +78,8 @@ const registerWorkflowMcpTools = (
             toolSpec.execute(input, userId, {
               ...(signal ? { signal } : {}),
               role,
-              ...(effectiveScopes !== undefined ? { scopes: effectiveScopes } : {})
+              ...(effectiveScopes !== undefined ? { scopes: effectiveScopes } : {}),
+              ...(callerAuth ? { callerAuth } : {})
             })
           )
           return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
@@ -92,7 +97,8 @@ const registerCodeModeMcpTools = (
   userId: EntryId,
   role: DbRole,
   effectiveScopes: readonly string[] | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  callerAuth?: CallerAuthInfo
 ): void => {
   server.registerTool(
     'corge_search',
@@ -108,6 +114,7 @@ const registerCodeModeMcpTools = (
             userId,
             role,
             callerScopes: effectiveScopes,
+            ...(callerAuth ? { callerAuth } : {}),
             signal
           })
         )
@@ -132,6 +139,7 @@ const registerCodeModeMcpTools = (
             userId,
             role,
             callerScopes: effectiveScopes,
+            ...(callerAuth ? { callerAuth } : {}),
             isDev: Boolean(corge.env.isDev),
             signal
           })
@@ -157,11 +165,13 @@ export const mcpRoute = async (
   const server = new McpServer({ name: CORGE_CONFIG.appName || 'corge', version: '1.0.0' })
 
   if (mode !== 'code') {
-    registerWorkflowMcpTools(server, corge, mcpTools, userId, role, effectiveScopes, opts.signal)
+    registerWorkflowMcpTools(server, corge, mcpTools, userId, role, effectiveScopes, opts.signal, opts.callerAuth)
   }
 
-  if ((mode === 'code' || mode === 'hybrid') && CORGE_CONFIG.codeMode.enabled) {
-    registerCodeModeMcpTools(server, corge, userId, role, effectiveScopes, opts.signal)
+  const isCodeAuthed =
+    (opts.callerAuth?.kind === 'service' && role !== 'anon') || (Boolean(userId) && userId !== 'anon' && role !== 'anon')
+  if ((mode === 'code' || mode === 'hybrid') && CORGE_CONFIG.codeMode.enabled && isCodeAuthed) {
+    registerCodeModeMcpTools(server, corge, userId, role, effectiveScopes, opts.signal, opts.callerAuth)
   }
 
   return createMcpHandler(() => server).fetch(request)

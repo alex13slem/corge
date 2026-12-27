@@ -6,17 +6,38 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build, type Plugin } from 'esbuild'
 import type { CorgeConfig } from '../config'
 
+const findWin32CmdShim = (cmd: string, env: NodeJS.ProcessEnv): string | undefined => {
+  if (/[\\/.]/.test(cmd)) return undefined
+  const pathVal = env.PATH ?? env.Path ?? ''
+  for (const rawDir of pathVal.split(';')) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '')
+    if (!dir) continue
+    if (existsSync(join(dir, `${cmd}.exe`)) || existsSync(join(dir, `${cmd}.com`))) return undefined
+    for (const ext of ['.cmd', '.bat']) {
+      const candidate = join(dir, `${cmd}${ext}`)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
 export const resolveCliCommand = (
   cmd: string,
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
-  execPath: string = process.execPath
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env
 ): { command: string; args: string[] } => {
-  if (platform === 'win32' && (cmd === 'npm' || cmd === 'npx')) {
-    const cliScript = join(dirname(execPath), 'node_modules', 'npm', 'bin', `${cmd}-cli.js`)
-    if (existsSync(cliScript)) {
-      return { command: execPath, args: [cliScript, ...args] }
+  if (platform === 'win32') {
+    if (cmd === 'npm' || cmd === 'npx') {
+      const cliScript = join(dirname(execPath), 'node_modules', 'npm', 'bin', `${cmd}-cli.js`)
+      if (existsSync(cliScript)) return { command: execPath, args: [cliScript, ...args] }
+      if (cmd === 'npm' && env.npm_execpath && /\.[cm]?js$/i.test(env.npm_execpath) && existsSync(env.npm_execpath)) {
+        return { command: execPath, args: [env.npm_execpath, ...args] }
+      }
     }
+    const shim = findWin32CmdShim(cmd, env)
+    if (shim) return { command: env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', shim, ...args] }
   }
   return { command: cmd, args: [...args] }
 }

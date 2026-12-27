@@ -42,7 +42,8 @@ export const buildCallerAuthFromContext = (
     ...(c?.get('tokenType') ? { tokenType: c.get('tokenType') } : {}),
     ...(c?.get('authorizationDetails') ? { authorizationDetails: c.get('authorizationDetails') } : {})
   }
-  return override ? { ...base, ...override } : base
+  const resolved = override ?? c?.get('callerAuth')
+  return resolved ? { ...base, ...resolved } : base
 }
 
 export const isMasterKey = (bearer?: string, expected?: string): boolean => {

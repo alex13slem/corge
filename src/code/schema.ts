@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { DbRole } from '../config'
 import type { EntryId } from '../db'
-import type { CallerScopesResolver, RouteConfig, WorkflowRegistryEntry } from '../router'
+import type { CallerAuthInfo, CallerScopesResolver, RouteConfig, WorkflowRegistryEntry } from '../router'
 
 export interface CodeModeConfig {
   enabled: boolean
@@ -67,6 +67,7 @@ export interface CodeExecuteOptions {
   userId?: EntryId
   role?: DbRole
   callerScopes?: readonly string[]
+  callerAuth?: CallerAuthInfo
   isDev?: boolean
   signal?: AbortSignal
   taskId?: string

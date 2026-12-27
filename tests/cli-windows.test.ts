@@ -30,14 +30,44 @@ describe('resolveCliCommand', () => {
     }
   })
 
-  test('falls back to bare command when bundled script is missing on win32', () => {
+  test('falls back to bare command when bundled script and PATH shim are missing on win32', () => {
     const root = mkdtempSync(join(tmpdir(), 'corge-cli-missing-'))
     try {
       const fakeNode = join(root, 'node.exe')
-      assert.deepEqual(resolveCliCommand('npx', ['tsc', '--noEmit'], 'win32', fakeNode), {
+      assert.deepEqual(resolveCliCommand('npx', ['tsc', '--noEmit'], 'win32', fakeNode, {}), {
         command: 'npx',
         args: ['tsc', '--noEmit']
       })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('resolves npm_execpath and PATH .cmd shims on win32 while leaving .exe binaries unwrapped', () => {
+    const root = mkdtempSync(join(tmpdir(), 'corge-cli-shims-'))
+    try {
+      const fakeNode = join(root, 'node.exe')
+      const customNpmJs = join(root, 'custom-npm-cli.js')
+      const pnpmCmd = join(root, 'pnpm.cmd')
+      const gitExe = join(root, 'git.exe')
+      const gitCmd = join(root, 'git.cmd')
+      writeFileSync(customNpmJs, '')
+      writeFileSync(pnpmCmd, '')
+      writeFileSync(gitExe, '')
+      writeFileSync(gitCmd, '')
+
+      assert.deepEqual(
+        resolveCliCommand('npm', ['install'], 'win32', fakeNode, { npm_execpath: customNpmJs }),
+        { command: fakeNode, args: [customNpmJs, 'install'] }
+      )
+      assert.deepEqual(
+        resolveCliCommand('pnpm', ['test'], 'win32', fakeNode, { PATH: root, ComSpec: 'C:\\Windows\\System32\\cmd.exe' }),
+        { command: 'C:\\Windows\\System32\\cmd.exe', args: ['/d', '/s', '/c', pnpmCmd, 'test'] }
+      )
+      assert.deepEqual(
+        resolveCliCommand('git', ['status'], 'win32', fakeNode, { PATH: root }),
+        { command: 'git', args: ['status'] }
+      )
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

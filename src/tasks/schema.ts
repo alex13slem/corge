@@ -2,7 +2,7 @@ import type { DocumentReference } from 'firebase-admin/firestore'
 import { z } from 'zod'
 import type { AppBindings, DbRole } from '../config'
 import type { EntryId } from '../db'
-import type { AuthLevel, BaseRouteConfig, RouteMode } from '../router'
+import type { AuthLevel, BaseRouteConfig, CallerAuthInfo, RouteMode } from '../router'
 import { StaleWorkerEpochError, type Duration } from '../utils'
 
 export { StaleWorkerEpochError }
@@ -45,7 +45,9 @@ export interface TaskStatusRecord<O = unknown> {
   response?: O
   error?: string
   nonRetryable?: boolean
+  errorStatus?: number
   errorCode?: string
+  errorBody?: Record<string, unknown>
   createdAt?: string
   updatedAt?: string
 }
@@ -199,6 +201,7 @@ export interface ActiveWorkflowStore {
   workflow: WorkflowContext
   step: StepRunner
   env?: AppBindings
+  callerAuth?: CallerAuthInfo
 }
 
 export interface CreateStepRunnerOptions {
@@ -210,6 +213,7 @@ export interface CreateStepRunnerOptions {
   abortController?: AbortController
   compensatedSteps?: Record<string, boolean>
   replayOnly?: boolean
+  onProgress?: (update: TaskProgressUpdate) => void
 }
 
 export interface DispatchWorkflowOptions {
@@ -221,6 +225,7 @@ export interface DispatchWorkflowOptions {
   signal?: AbortSignal
   userId?: EntryId
   userRole?: DbRole
+  callerAuth?: CallerAuthInfo
 }
 
 export interface ExecuteWorkflowTaskOptions {
@@ -229,7 +234,14 @@ export interface ExecuteWorkflowTaskOptions {
 
 export type TaskRecord<O = unknown> =
   | { status: 'completed'; response: O }
-  | { status: 'errored'; error: string; errorCode?: string; nonRetryable?: boolean }
+  | {
+      status: 'errored'
+      error: string
+      errorStatus?: number
+      errorCode?: string
+      errorBody?: Record<string, unknown>
+      nonRetryable?: boolean
+    }
   | { status: 'cancelled'; error?: string }
 
 export class TaskWaitDetachedSignal extends Error {

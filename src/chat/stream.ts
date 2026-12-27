@@ -6,6 +6,7 @@ import { CORGE_CONFIG, type AppEnv, type DbRole } from '../config'
 import { entryId, type EntryId, type SelectModel } from '../db'
 import type { FileRef, FileType } from '../files'
 import type { Corge } from '../index'
+import type { CallerAuthInfo } from '../router'
 import { normalizeDate, parseBoundedDataUrl, resolveTargetRole } from '../utils'
 import { ChatHistoryEngine } from './history'
 import {
@@ -40,7 +41,19 @@ export class ChatStreamEngine {
 
   enforceAgentAccess = async (c: Context<AppEnv>, agent: AgentConfig, scopeKey: string): Promise<void> => {
     if (agent.auth && !(agent.auth === 'public' && c.get('userId'))) {
-      await this.#corge.internals.context.authenticateRequest(c, agent.auth)
+      const resolvedAuth = c.get('callerAuth')
+      if (resolvedAuth) {
+        const isAdmin = resolvedAuth.role === 'admin' || resolvedAuth.userId === CORGE_CONFIG.auth.adminUserId
+        const isAuthedUser = Boolean(resolvedAuth.userId) && resolvedAuth.role !== 'anon' && resolvedAuth.kind !== 'anon'
+        const isAuthedService = resolvedAuth.kind === 'service' && resolvedAuth.role !== 'anon'
+        if (agent.auth === 'admin' && !isAdmin) this.#corge.errors.httpError(403, 'Forbidden', 'FORBIDDEN')
+        if (agent.auth === 'strict' && !isAdmin && !isAuthedUser) this.#corge.errors.httpError(401, 'Unauthorized', 'UNAUTHORIZED')
+        if (agent.auth === 'user' && !isAdmin && !isAuthedUser && !isAuthedService) {
+          this.#corge.errors.httpError(401, 'Unauthorized', 'UNAUTHORIZED')
+        }
+      } else {
+        await this.#corge.internals.context.authenticateRequest(c, agent.auth)
+      }
     }
     if (agent.rateLimit !== undefined) {
       this.#corge.internals.context.applyRateLimit(c, agent.rateLimit, `${scopeKey}:${agent.name ?? 'agent'}`)
@@ -101,6 +114,7 @@ export class ChatStreamEngine {
   }): Promise<SelectModel<'chat'>> => {
     const role = resolveTargetRole(this.#corge.userId, this.#corge.role, userId, undefined, this.#corge.internals.auth.resolveUserRole)
     const isAdmin = role === 'admin' || userId === CORGE_CONFIG.auth.adminUserId
+    if (!isAdmin && (!userId || userId === 'anon')) return this.#corge.errors.httpError(401, 'Unauthorized', 'UNAUTHORIZED')
     const defaultAgentId = this.#agentRegistry.keys().next().value ?? 'chat'
     const targetId = input.id
 
@@ -213,6 +227,9 @@ export class ChatStreamEngine {
       this.#corge.internals.auth.resolveUserRole
     )
     const isAdmin = effectiveRole === 'admin' || effectiveUserId === CORGE_CONFIG.auth.adminUserId
+    if (!isAdmin && (!effectiveUserId || effectiveUserId === 'anon')) {
+      this.#corge.errors.httpError(401, 'Unauthorized', 'UNAUTHORIZED')
+    }
     if (existing && !isAdmin && existing.userId !== effectiveUserId) {
       this.#corge.errors.httpError(403, 'Forbidden', 'FORBIDDEN')
     }
@@ -292,13 +309,14 @@ export class ChatStreamEngine {
     chatAttachmentRefs?: readonly FileRef[]
     selectedModel?: string
     priorMessages?: ModelMessage[]
+    callerAuth?: CallerAuthInfo
   }): Promise<{
     turn: ReturnType<typeof streamText>
     stagedRefs: FileRef[]
     stagedAttachmentSummaries: string[]
     userCreatedAtMs: number
   }> => {
-    const { userId, role, agent, attachmentParts, rawUserText, signal, chatId, messageCount, chatAttachmentRefs, selectedModel, priorMessages } = opts
+    const { userId, role, agent, attachmentParts, rawUserText, signal, chatId, messageCount, chatAttachmentRefs, selectedModel, priorMessages, callerAuth } = opts
     tryBumpMaxListeners(signal)
     const scopedCore = this.#corge.withState({ env: this.#corge.env, userId, role })
     const [{ staged, attachments }, hybrid] = await Promise.all([
@@ -335,6 +353,7 @@ export class ChatStreamEngine {
     const turn = await scopedCore.chat.stream(agent, messagesForTurn, userId, {
       ...(selectedModel ? { modelOverride: selectedModel } : {}),
       ...(chatId ? { chatId } : {}),
+      ...(callerAuth ? { callerAuth } : {}),
       abortSignal: signal,
       corge: scopedCore,
       dynamicContext: {
@@ -390,6 +409,7 @@ export class ChatStreamEngine {
         userId: effectiveUserId, role: effectiveRole, chatId,
         messageCount: existing?.messageCount ?? 0,
         ...(existing?.attachmentRefs?.length ? { chatAttachmentRefs: existing.attachmentRefs } : {}),
+        ...(c.get('callerAuth') ? { callerAuth: c.get('callerAuth') } : {}),
         agent, selectedModel, attachmentParts, rawUserText,
         signal: generationController.signal
       })

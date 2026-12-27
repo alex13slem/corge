@@ -100,7 +100,7 @@ export interface BaseRouteConfig<I = any, O = any, P = any, Q = any> {
   auth?: AuthLevel
   dpop?: DpopRoutePolicy
   stepUp?: StepUpRequirement
-  authResolver?: CallerAuthResolver
+  authResolver?: CallerAuthResolver | false
   scopes?: readonly string[]
   mcpStripFields?: readonly string[]
   rateLimit?: RateLimitConfig
@@ -191,7 +191,10 @@ export type CorgeRouteId =
   | 'code.execute'
 
 export type CorgeRouteOverride = Partial<
-  Pick<RouteConfig, 'auth' | 'dpop' | 'stepUp' | 'rateLimit' | 'guard' | 'mcp' | 'tool' | 'timeout' | 'hedgeable' | 'description'>
+  Pick<
+    RouteConfig,
+    'auth' | 'authResolver' | 'dpop' | 'stepUp' | 'rateLimit' | 'guard' | 'mcp' | 'tool' | 'timeout' | 'hedgeable' | 'description'
+  >
 >
 
 export type CorgeRouteOverrides = Partial<Record<CorgeRouteId, CorgeRouteOverride>>
@@ -234,6 +237,7 @@ export interface CorgeAppInit {
   cloudDbs?: CloudDbsMap
   cloudTasks?: CloudTasksMap
   webhooks?: WebhookTargetsMap
+  authResolver?: CallerAuthResolver
   resolveCallerScopes?: CallerScopesResolver
 }
 

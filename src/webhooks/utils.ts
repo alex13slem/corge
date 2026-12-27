@@ -5,7 +5,8 @@ import {
   constantTimeEqualBytes,
   readRequestHeader,
   readTruncatedResponseText,
-  resolveEnvScopedKey
+  resolveEnvScopedKey,
+  type HeaderSource
 } from '../utils'
 import type {
   HmacVerifyResult,
@@ -112,16 +113,53 @@ export const signHmacRequest = (opts: {
   }
 }
 
+export const isHonoContext = (source: Context<AppEnv> | HeaderSource): source is Context<AppEnv> =>
+  !(source instanceof Headers) &&
+  !(source instanceof Request) &&
+  typeof source === 'object' &&
+  source !== null &&
+  'req' in source &&
+  typeof source.req === 'object' &&
+  source.req !== null &&
+  'header' in source.req &&
+  typeof source.req.header === 'function' &&
+  'method' in source.req &&
+  typeof source.req.method === 'string' &&
+  'url' in source.req &&
+  typeof source.req.url === 'string'
+
+export const resolveHmacSourceMeta = (
+  source: Context<AppEnv> | HeaderSource,
+  opts?: { method?: string; url?: string }
+): { method?: string; url?: string } => {
+  if (isHonoContext(source)) {
+    return { method: opts?.method ?? source.req.method, url: opts?.url ?? source.req.url }
+  }
+  if (source instanceof Request) {
+    return { method: opts?.method ?? source.method, url: opts?.url ?? source.url }
+  }
+  return {
+    ...(opts?.method !== undefined ? { method: opts.method } : {}),
+    ...(opts?.url !== undefined ? { url: opts.url } : {})
+  }
+}
+
 export const verifyHmacRequest = (opts: {
-  method: string
-  url: string
+  method?: string
+  url?: string
   rawBody: string
-  headers: Context<AppEnv> | Headers | Record<string, string | undefined>
+  headers: Context<AppEnv> | HeaderSource
   secret: string | undefined
   spec: WebhookHmacSpec
   nowMs?: number
 }): HmacVerifyResult => {
   if (!opts.secret) return { valid: false, reason: 'MISSING_SECRET' }
+  const method = opts.method?.trim()
+  const url = opts.url?.trim()
+  if (opts.spec.preset === 'canonical-request') {
+    if (!method || !url) return { valid: false, reason: 'MISSING_REQUEST_META' }
+    try { new URL(url, 'http://localhost') } catch { return { valid: false, reason: 'MISSING_REQUEST_META' } }
+  }
   const tsHeader = opts.spec.timestampHeader ?? 'X-Timestamp'
   const sigHeader = opts.spec.signatureHeader ?? 'X-Signature'
   const rawTs = readRequestHeader(opts.headers, tsHeader)?.trim()
@@ -152,8 +190,8 @@ export const verifyHmacRequest = (opts: {
   const signingInput = buildCanonicalSigningInput({
     preset: opts.spec.preset,
     timestamp: rawTs,
-    method: opts.method,
-    url: opts.url,
+    method: method ?? '',
+    url: url ?? '',
     rawBody: opts.rawBody
   })
   const expectedHex = createHmac('sha256', opts.secret).update(signingInput).digest('hex')

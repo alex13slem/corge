@@ -6,7 +6,8 @@ import type { RouteMode } from '../router'
 import type { Duration } from '../utils'
 import {
   StaleWorkerEpochError, TaskWaitDetachedSignal, TaskYieldSignal, type StepContext,
-  type StepRetryPolicy, type StepRunner, type TaskRecord, type WorkflowContext, type WorkflowTaskPayload
+  type StepRetryPolicy, type StepRunner, type TaskProgressUpdate, type TaskRecord, type WorkflowContext,
+  type WorkflowTaskPayload
 } from './schema'
 
 export interface StepRunnerState {
@@ -28,6 +29,7 @@ export interface StepRunnerState {
   rollbacks: { name: string; run: () => Promise<unknown> }[]
   callCounts: Map<string, number>
   abortController?: AbortController
+  onProgress?: (update: TaskProgressUpdate) => void
 }
 
 export const isTaskYieldSignal = (err: unknown): err is TaskYieldSignal =>
@@ -429,14 +431,18 @@ export const commitTaskCompensatingTx = async (
 
 export const commitTaskErrorTx = async (
   db: Firestore, docRef: DocumentReference, baseMeta: Record<string, unknown>, taskId: string,
-  compensatingEpoch: number, error: string, nonRetryable: boolean, errorCode: string | undefined,
+  compensatingEpoch: number,
+  errMeta: { error: string; nonRetryable: boolean; errorStatus?: number; errorCode?: string; errorBody?: Record<string, unknown> },
   steps: Record<string, unknown>, expiresAt: Timestamp
 ): Promise<void> =>
   db.runTransaction(async (tx) => {
     assertFencedState((await tx.get(docRef)).data(), taskId, compensatingEpoch, 'compensating', 'Error finalization')
     const patch: Record<string, unknown> = {
-      ...baseMeta, status: 'errored', epoch: compensatingEpoch, activeRunId: null, error,
-      ...(nonRetryable ? { nonRetryable: true, errorCode } : {}),
+      ...baseMeta, status: 'errored', epoch: compensatingEpoch, activeRunId: null, error: errMeta.error,
+      ...(errMeta.nonRetryable ? { nonRetryable: true } : {}),
+      ...(errMeta.errorStatus !== undefined ? { errorStatus: errMeta.errorStatus } : {}),
+      ...(errMeta.errorCode ? { errorCode: errMeta.errorCode } : {}),
+      ...(errMeta.errorBody ? { errorBody: errMeta.errorBody } : {}),
       steps, updatedAt: new Date().toISOString(), expiresAt
     }
     tx.set(docRef, patch, { mergeFields: Object.keys(patch).filter((k) => patch[k] !== undefined) })

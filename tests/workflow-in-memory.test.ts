@@ -260,4 +260,213 @@ describe('in-memory workflow execution mode (no Firestore required)', () => {
     const body = (await res.json()) as { error?: { code?: string }; code?: string }
     assert.equal(body.error?.code ?? body.code, 'TASKS_CONFIG_ERROR')
   })
+
+  test('preserves CorgeHttpException status/extra on wait=false GET /api/tasks/:taskId polling', async () => {
+    const { devApp } = corge.createApp({
+      authResolver,
+      routes: corge.define.routes({
+        'conflict-wf': corge.define.route({
+          mode: 'workflow',
+          method: 'POST',
+          path: '/conflict-wf',
+          handler: async ({ step }) => {
+            await step('check', async () => {
+              corge.errors.httpError(409, 'Already finalized', 'OFFER_CONFLICT', {
+                extra: { currentOffer: { id: 77, status: 'confirmed' } }
+              })
+            })
+            return { ok: true }
+          }
+        })
+      })
+    })
+
+    const asyncRes = await devApp.request('/api/conflict-wf?wait=false', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-user': 'u-conflict' },
+      body: '{}'
+    })
+    assert.equal(asyncRes.status, 202)
+    const { taskId } = (await asyncRes.json()) as { taskId: string }
+    await waitForTerminal('u-conflict', taskId)
+
+    const pollRes = await devApp.request(`/api/tasks/${taskId}`, {
+      headers: { 'x-test-user': 'u-conflict' }
+    })
+    assert.equal(pollRes.status, 409)
+    const body = (await pollRes.json()) as { code: string; currentOffer?: { id: number; status: string } }
+    assert.equal(body.code, 'OFFER_CONFLICT')
+    assert.deepEqual(body.currentOffer, { id: 77, status: 'confirmed' })
+  })
+
+  test('isolates prod vs dev in-memory tasks, suppresses post-cancel onCommit hooks, decouples caller disconnect, detaches on maxWaitMs, and supports progress + continueAsNew', async () => {
+    let commitHooksFired = 0
+    const lateStepGate = deferred<void>()
+    const lateStepEntered = deferred<void>()
+    const detachGate = deferred<void>()
+    const detachEntered = deferred<void>()
+    const disconnectGate = deferred<void>()
+    const disconnectEntered = deferred<void>()
+
+    const { app, devApp } = corge.createApp({
+      authResolver,
+      routes: corge.define.routes({
+        'env-wf': corge.define.route({
+          mode: 'workflow',
+          method: 'POST',
+          path: '/env-wf',
+          handler: async ({ corge: ctx }) => ({ env: ctx.env.isDev ? 'dev' : 'prod' })
+        }),
+        'cancel-hook-wf': corge.define.route({
+          mode: 'workflow',
+          method: 'POST',
+          path: '/cancel-hook-wf',
+          handler: async ({ step }) => {
+            step.onCommit?.(async () => {
+              commitHooksFired += 1
+            })
+            await step('work', {
+              fn: async () => {
+                savedItems.push('before-cancel')
+                lateStepEntered.resolve()
+                await lateStepGate.promise
+                return 'before-cancel'
+              },
+              rollback: async (val) => {
+                const idx = savedItems.indexOf(val)
+                if (idx >= 0) savedItems.splice(idx, 1)
+              }
+            })
+            return { ok: true }
+          }
+        }),
+        'progress-detach-wf': corge.define.route({
+          mode: 'workflow',
+          method: 'POST',
+          path: '/progress-detach-wf',
+          handler: async ({ step }) => {
+            await step.progress({ percent: 50, stage: 'halfway' })
+            detachEntered.resolve()
+            await detachGate.promise
+            return { done: true }
+          }
+        }),
+        'disconnect-wf': corge.define.route({
+          mode: 'workflow',
+          method: 'POST',
+          path: '/disconnect-wf',
+          handler: async () => {
+            disconnectEntered.resolve()
+            await disconnectGate.promise
+            return { survived: true }
+          }
+        }),
+        'continue-wf': corge.define.route({
+          mode: 'workflow',
+          method: 'POST',
+          path: '/continue-wf',
+          input: z.object({ n: z.number() }),
+          handler: async ({ input, step }) => {
+            if (input.n < 3) return step.continueAsNew({ n: input.n + 1 })
+            return { finalN: input.n }
+          }
+        })
+      })
+    })
+
+    // 1. Prod vs Dev isolation on same dedupeKey
+    const devRes = await devApp.request('/api/env-wf', {
+      method: 'POST',
+      headers: { 'x-test-user': 'u1', 'idempotency-key': 'same-key' },
+      body: '{}'
+    })
+    const prodRes = await app.request('/api/env-wf', {
+      method: 'POST',
+      headers: { 'x-test-user': 'u1', 'idempotency-key': 'same-key' },
+      body: '{}'
+    })
+    assert.deepEqual(await devRes.json(), { env: 'dev' })
+    assert.deepEqual(await prodRes.json(), { env: 'prod' })
+
+    // 2. Post-cancel onCommit hook must NOT fire even if workflow ignores abort and returns
+    const hookRun = devApp.request('/api/cancel-hook-wf', {
+      method: 'POST',
+      headers: { 'x-test-user': 'u-hook', 'idempotency-key': 'hook-k' },
+      body: '{}'
+    })
+    await lateStepEntered.promise
+    const hookAsync = await devApp.request('/api/cancel-hook-wf?wait=false', {
+      method: 'POST',
+      headers: { 'x-test-user': 'u-hook', 'idempotency-key': 'hook-k' },
+      body: '{}'
+    })
+    const { taskId: hookTaskId } = (await hookAsync.json()) as { taskId: string }
+    await asUser('u-hook').tasks.cancel(hookTaskId)
+    lateStepGate.resolve()
+    const hookWaitRes = await hookRun
+    assert.equal(hookWaitRes.status, 409)
+    assert.equal(commitHooksFired, 0)
+    assert.deepEqual(savedItems, [])
+
+    // 3. Caller 1 disconnect does NOT abort shared deduplicated task for Caller 2
+    const caller1Abort = new AbortController()
+    const caller1Promise = devApp.fetch(
+      new Request('http://localhost/api/disconnect-wf', {
+        method: 'POST',
+        headers: { 'x-test-user': 'u-shared', 'idempotency-key': 'shared-k' },
+        body: '{}',
+        signal: caller1Abort.signal
+      })
+    )
+    await disconnectEntered.promise
+    const caller2Promise = devApp.request('/api/disconnect-wf', {
+      method: 'POST',
+      headers: { 'x-test-user': 'u-shared', 'idempotency-key': 'shared-k' },
+      body: '{}'
+    })
+    caller1Abort.abort(new Error('client disconnected'))
+    await Promise.resolve(caller1Promise).catch(() => {})
+    disconnectGate.resolve()
+    const caller2Res = await caller2Promise
+    assert.equal(caller2Res.status, 200)
+    assert.deepEqual(await caller2Res.json(), { survived: true })
+
+    // 4. maxWaitMs detaches to 202 and step.progress is reported via GET /api/tasks/:taskId
+    const prevMaxWait = corge.config.limits.maxWaitMs
+    corge.config.limits.maxWaitMs = 25
+    try {
+      const detachRes = await devApp.request('/api/progress-detach-wf', {
+        method: 'POST',
+        headers: { 'x-test-user': 'u-prog' },
+        body: '{}'
+      })
+      assert.equal(detachRes.status, 202)
+      const { taskId: progTaskId } = (await detachRes.json()) as { taskId: string }
+      await detachEntered.promise
+      const runningPoll = await devApp.request(`/api/tasks/${progTaskId}`, {
+        headers: { 'x-test-user': 'u-prog' }
+      })
+      assert.equal(runningPoll.status, 202)
+      const runningBody = (await runningPoll.json()) as { progress?: { percent?: number; stage?: string } }
+      assert.deepEqual(runningBody.progress, { percent: 50, stage: 'halfway' })
+      detachGate.resolve()
+      await waitForTerminal('u-prog', progTaskId)
+      const donePoll = await devApp.request(`/api/tasks/${progTaskId}`, {
+        headers: { 'x-test-user': 'u-prog' }
+      })
+      assert.equal(donePoll.status, 200)
+      assert.deepEqual(await donePoll.json(), { done: true })
+    } finally {
+      corge.config.limits.maxWaitMs = prevMaxWait
+    }
+
+    // 5. step.continueAsNew executes inline cleanly
+    const contRes = await devApp.request('/api/continue-wf', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-user': 'u-cont' },
+      body: JSON.stringify({ n: 1 })
+    })
+    assert.equal(contRes.status, 200)
+    assert.deepEqual(await contRes.json(), { finalN: 3 })
+  })
 })

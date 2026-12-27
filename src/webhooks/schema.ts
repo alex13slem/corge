@@ -62,6 +62,7 @@ export interface HmacVerifyResult {
   valid: boolean
   reason?:
     | 'MISSING_SECRET'
+    | 'MISSING_REQUEST_META'
     | 'MISSING_HEADERS'
     | 'INVALID_TIMESTAMP'
     | 'TIMESTAMP_EXPIRED'

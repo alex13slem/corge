@@ -9,7 +9,8 @@ import {
   isDnsResolutionTransientError,
   isSafePublicUrl,
   resolveScopedEnvMap,
-  withEnvIsDev
+  withEnvIsDev,
+  type HeaderSource
 } from '../utils'
 import {
   WEBHOOK_DELIVER_WORKFLOW, webhookDeliveryJobSchema, type EmitWebhookOptions, type EmitWebhookResult,
@@ -18,7 +19,8 @@ import {
 } from './schema'
 import {
   buildWebhookDeliveryDocId, defaultFetchTransport, extractWebhookHttpStatus, matchesEventPattern,
-  resolveHmacSecret, resolveWebhookTargetUrl, signHmacRequest, testDeliveredKey, verifyHmacRequest
+  resolveHmacSecret, resolveHmacSourceMeta, resolveWebhookTargetUrl, signHmacRequest, testDeliveredKey,
+  verifyHmacRequest
 } from './utils'
 
 const DELIVERY_LEASE_MS = 5 * 60_000
@@ -41,22 +43,15 @@ export class WebhooksService {
   }
 
   verifyHmac = (
-    c: Context<AppEnv>,
+    source: Context<AppEnv> | HeaderSource,
     rawBody: string,
     spec: WebhookHmacSpec,
-    opts?: { isDev?: boolean; nowMs?: number }
+    opts?: { isDev?: boolean; nowMs?: number; method?: string; url?: string }
   ): HmacVerifyResult => {
     const isDev = opts?.isDev ?? Boolean(this.#corge.env.isDev)
     const secret = resolveHmacSecret(spec, isDev, resolveScopedEnvMap(this.#corge.env))
-    return verifyHmacRequest({
-      method: c.req.method,
-      url: c.req.url,
-      rawBody,
-      headers: c,
-      secret,
-      spec,
-      nowMs: opts?.nowMs
-    })
+    const { method, url } = resolveHmacSourceMeta(source, opts)
+    return verifyHmacRequest({ method, url, rawBody, headers: source, secret, spec, nowMs: opts?.nowMs })
   }
 
   signRequest = (

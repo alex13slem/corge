@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { CORGE_CONFIG, type DbRole } from '../config'
-import { buildUnifiedToolSchema } from '../router'
+import { buildUnifiedToolSchema, type CallerAuthInfo } from '../router'
 import { isScopeMatch } from '../utils'
 import type { CodeSearchInput, CodeSearchResult, CodeSearchRouteItem, RegisteredRouteRuntime } from './schema'
 
@@ -52,7 +52,8 @@ const routeInputToTs = (rt: RegisteredRouteRuntime): string => {
 export const isRouteCallableInCodeMode = (
   rt: RegisteredRouteRuntime,
   role: DbRole,
-  callerScopes: readonly string[] | undefined
+  callerScopes: readonly string[] | undefined,
+  callerAuth?: CallerAuthInfo
 ): boolean => {
   if (rt.key === 'code.search' || rt.key === 'code.execute') return false
   if (rt.cfg.codeMode === false) return false
@@ -61,7 +62,8 @@ export const isRouteCallableInCodeMode = (
   const allowedBySurface = rt.cfg.codeMode === true || rt.cfg.mcp === true || role === 'admin'
   if (!allowedBySurface) return false
   if (rt.cfg.auth === 'admin' && role !== 'admin') return false
-  if ((rt.cfg.auth ?? 'user') !== 'public' && role === 'anon') return false
+  const isService = callerAuth?.kind === 'service' && role !== 'anon'
+  if ((rt.cfg.auth ?? 'user') !== 'public' && ((role === 'anon' && !isService) || callerAuth?.kind === 'anon')) return false
   return isScopeMatch(rt.cfg.scopes, callerScopes)
 }
 
@@ -80,6 +82,7 @@ export const buildCodeSearchResult = (opts: {
   input: CodeSearchInput
   role: DbRole
   scopes: readonly string[]
+  callerAuth?: CallerAuthInfo
   routes: Iterable<RegisteredRouteRuntime>
   sdkNamespaces: string[]
 }): CodeSearchResult => {
@@ -91,7 +94,7 @@ export const buildCodeSearchResult = (opts: {
   const permitted: CodeSearchRouteItem[] = []
   if (nsFilter === 'all' || nsFilter === 'routes') {
     for (const rt of opts.routes) {
-      if (!isRouteCallableInCodeMode(rt, opts.role, opts.scopes)) continue
+      if (!isRouteCallableInCodeMode(rt, opts.role, opts.scopes, opts.callerAuth)) continue
       const inputTs = routeInputToTs(rt)
       const safeName = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(rt.key) ? rt.key : `[${JSON.stringify(rt.key)}]`
       permitted.push({

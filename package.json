@@ -58,6 +58,7 @@
     "./spec": "./docs/SPEC.md"
   },
   "files": [
+    "README.md",
     "dist",
     "src",
     "infra",
@@ -80,8 +81,14 @@
     "test:hardening": "esbuild tests/hardening.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/hardening.test.js && node --test .corge/hardening.test.js && rm -rf .corge",
     "test:hardening-v56": "esbuild tests/hardening-v56.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/hardening-v56.test.js && node --test .corge/hardening-v56.test.js && rm -rf .corge",
     "test:dpop": "esbuild tests/dpop.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/dpop.test.js && node --test .corge/dpop.test.js && rm -rf .corge",
+    "test:cli-windows": "esbuild tests/cli-windows.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/cli-windows.test.js && node --test .corge/cli-windows.test.js && rm -rf .corge",
+    "test:cli-alias": "esbuild tests/cli-alias-plugin.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/cli-alias-plugin.test.js && node --test .corge/cli-alias-plugin.test.js && rm -rf .corge",
+    "test:inline-wf": "esbuild tests/inline-workflow-http-exception.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/inline-wf.test.js && node --test .corge/inline-wf.test.js && rm -rf .corge",
+    "test:wf-memory": "esbuild tests/workflow-in-memory.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/wf-memory.test.js && node --test .corge/wf-memory.test.js && rm -rf .corge",
+    "test:auth-resolver": "esbuild tests/app-auth-resolver.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/app-auth-resolver.test.js && node --test .corge/app-auth-resolver.test.js && rm -rf .corge",
+    "test:webhooks-headers": "esbuild tests/webhooks-verify-headers.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/webhooks-verify-headers.test.js && node --test .corge/webhooks-verify-headers.test.js && rm -rf .corge",
     "test:spec-drift": "esbuild tests/spec-drift.test.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.corge/spec-drift.test.js && node --test .corge/spec-drift.test.js && rm -rf .corge",
-    "test:offline": "npm run test:providers && npm run test:v41 && npm run test:code-tasks && npm run test:security && npm run test:hardening && npm run test:hardening-v56 && npm run test:dpop && npm run test:spec-drift",
+    "test:offline": "npm run test:providers && npm run test:v41 && npm run test:code-tasks && npm run test:security && npm run test:hardening && npm run test:hardening-v56 && npm run test:dpop && npm run test:cli-windows && npm run test:cli-alias && npm run test:inline-wf && npm run test:wf-memory && npm run test:auth-resolver && npm run test:webhooks-headers && npm run test:spec-drift",
     "prepublishOnly": "npm run check && npm run build && npm run test:offline"
   },
   "dependencies": {

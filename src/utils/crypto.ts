@@ -20,20 +20,31 @@ export const constantTimeEqualBytes = (a: Buffer, b: Buffer): boolean => {
 
 export type HeaderSource =
   | Headers
+  | Request
   | { req: { header: (name: string) => string | undefined } }
-  | Record<string, string | undefined>
+  | Record<string, string | readonly string[] | undefined>
+
+const pickHeaderVal = (v: unknown): string | undefined =>
+  typeof v === 'string' ? v : Array.isArray(v) && typeof v[0] === 'string' ? v[0] : undefined
 
 export const readRequestHeader = (source: HeaderSource, name: string): string | undefined => {
   if (source instanceof Headers) return source.get(name) ?? undefined
-  if ('req' in source && source.req && typeof source.req === 'object' && typeof source.req.header === 'function') {
+  if (source instanceof Request) return source.headers.get(name) ?? undefined
+  if (
+    'req' in source &&
+    source.req &&
+    typeof source.req === 'object' &&
+    'header' in source.req &&
+    typeof source.req.header === 'function'
+  ) {
     return source.req.header(name) ?? source.req.header(name.toLowerCase()) ?? undefined
   }
   const lower = name.toLowerCase()
-  const rec = source as Record<string, string | undefined>
-  if (typeof rec[name] === 'string') return rec[name]
-  if (typeof rec[lower] === 'string') return rec[lower]
+  const rec = source as Record<string, string | readonly string[] | undefined>
+  const direct = pickHeaderVal(rec[name]) ?? pickHeaderVal(rec[lower])
+  if (direct !== undefined) return direct
   for (const [k, v] of Object.entries(rec)) {
-    if (k.toLowerCase() === lower && typeof v === 'string') return v
+    if (k.toLowerCase() === lower) return pickHeaderVal(v)
   }
   return undefined
 }

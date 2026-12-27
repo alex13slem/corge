@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { CloudDbConfig, CloudPushConfig, CloudTasksConfig } from './cloud'
 import type { CodeModeConfig } from './code'
 import type { Corge } from './index'
+import type { CallerAuthInfo } from './router'
 
 export type DbRole = 'admin' | 'user' | 'anon'
 export type DbAction = 'read' | 'write' | 'create' | 'delete' | '*'
@@ -119,6 +120,7 @@ export interface AppEnv {
   Variables: {
     userId: string
     userRole: DbRole
+    callerAuth?: CallerAuthInfo
     dpopJkt?: string
     authTime?: number
     acr?: string

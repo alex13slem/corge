@@ -153,8 +153,8 @@ export class TaskStepsEngine {
         )
       : fn({ signal: parentSignal ?? new AbortController().signal, attempt: 1, stepId }))
 
-    this.#assertNotFenced(s)
     registerRollback(val)
+    this.#assertNotFenced(s)
     s.steps[stepId] = await this.maybeOffloadStepValue(s.docRef, stepId, val, s.isDev)
     if (s.docRef) {
       try {
@@ -361,6 +361,7 @@ export class TaskStepsEngine {
   #progressStep = async (s: StepRunnerState, update: TaskProgressUpdate): Promise<void> => {
     this.#assertNotFenced(s)
     if (s.replayOnly) return
+    if (s.onProgress) { s.onProgress(update); return }
     if (!s.docRef || !s.expiresAt) return
     const ref = s.docRef
     const p = ref.firestore
@@ -407,7 +408,7 @@ export class TaskStepsEngine {
       claimedEpoch: runnerOpts?.claimedEpoch,
       fencedError: null, activePersistPromise: null, pendingPersist: false,
       writes: [], rollbacks: [], callCounts: new Map<string, number>(),
-      abortController: runnerOpts?.abortController
+      abortController: runnerOpts?.abortController, onProgress: runnerOpts?.onProgress
     }
 
     const nextStepKey = (baseName: string): string => {

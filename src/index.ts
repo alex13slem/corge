@@ -10,7 +10,7 @@ import { DbService, type EntryId } from './db'
 import { EmailsService } from './emails'
 import { FilesService } from './files'
 import { PaymentsService } from './payments'
-import { CORGE_ROUTE_DEFAULTS, RouterService, type CorgeAppInit } from './router'
+import { CORGE_ROUTE_DEFAULTS, RouterService, type CallerAuthInfo, type CorgeAppInit } from './router'
 import { buildDefaultEnvBindings, CORGE_DEFINE, CORGE_SCHEMAS, STATIC_REGISTRY_INTERNALS } from './runtime'
 import { TasksService, type StepRunner } from './tasks'
 import type * as T from './types'
@@ -45,6 +45,7 @@ export interface CorgeRuntimeState {
   env: AppBindings
   userId: EntryId
   role: DbRole
+  callerAuth?: CallerAuthInfo
   step?: StepRunner
   taskChainDepth?: number
 }
@@ -60,6 +61,7 @@ const pickPublicState = (state: CorgeRuntimeState): CorgeRuntimeState => ({
   env: state.env,
   userId: state.userId,
   role: state.role,
+  ...(state.callerAuth !== undefined ? { callerAuth: state.callerAuth } : {}),
   ...(state.step !== undefined ? { step: state.step } : {}),
   ...(state.taskChainDepth !== undefined ? { taskChainDepth: state.taskChainDepth } : {})
 })
@@ -382,6 +384,7 @@ export namespace corge {
     export type VisionOptions = T.VisionOptions
     export type VisionResult = T.VisionResult
     export type ErrorBody = T.ErrorBody
+    export type HeaderSource = T.HeaderSource
     export type CircuitBreakerKey = T.CircuitBreakerKey
     export type CircuitBreakerRecord = T.CircuitBreakerRecord
     export type CircuitBreakerStateName = T.CircuitBreakerStateName

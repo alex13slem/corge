@@ -151,6 +151,15 @@ export const openaiCompletionsService = async ({
   const latestPrompt = extractLatestUserPrompt(modelMessages)
   const effectiveUserId = c.get('userId') || userId
   const role = resolveTargetRole(corge.userId, corge.role, effectiveUserId, c.get('userRole'), corge.internals.auth.resolveUserRole)
+  if (
+    corge.config.payments.enabled &&
+    corge.config.payments.autoTrackAiTokens &&
+    role !== 'admin' &&
+    effectiveUserId !== CORGE_CONFIG.auth.adminUserId &&
+    (!effectiveUserId || effectiveUserId === 'anon')
+  ) {
+    return corge.errors.httpError(401, 'Unauthorized', 'UNAUTHORIZED')
+  }
   const { turn, userCreatedAtMs } = await corge.internals.context.startChatStreamTurn({
     userId: effectiveUserId,
     role,
@@ -158,7 +167,8 @@ export const openaiCompletionsService = async ({
     attachmentParts: parts,
     rawUserText: latestPrompt,
     signal: c.req.raw.signal,
-    priorMessages: modelMessages
+    priorMessages: modelMessages,
+    ...(c.get('callerAuth') ? { callerAuth: c.get('callerAuth') } : {})
   })
   const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
   const created = Math.floor(userCreatedAtMs / 1000)

@@ -175,6 +175,7 @@ export class ChatService {
           ctx.corge.code.search(rawInput, {
             userId: ctx.corge.userId, role: ctx.corge.role,
             ...(ctx.callerScopes !== undefined ? { callerScopes: ctx.callerScopes } : {}),
+            ...(ctx.callerAuth ? { callerAuth: ctx.callerAuth } : {}),
             signal: ctx.abortSignal
           })
         )
@@ -189,6 +190,7 @@ export class ChatService {
           ctx.corge.code.execute(rawInput, {
             userId: ctx.corge.userId, role: ctx.corge.role, isDev: Boolean(ctx.corge.env.isDev),
             ...(ctx.callerScopes !== undefined ? { callerScopes: ctx.callerScopes } : {}),
+            ...(ctx.callerAuth ? { callerAuth: ctx.callerAuth } : {}),
             signal: ctx.abortSignal
           })
         )
@@ -202,7 +204,9 @@ export class ChatService {
     const effectiveKeys =
       enableCodeMode && CORGE_CONFIG.codeMode.enabled ? [...new Set([...toolKeys, 'corge_search', 'corge_execute'])] : toolKeys
     const isAdmin = turnCore.role === 'admin'
-    const isAuthed = Boolean(turnCore.userId) && turnCore.userId !== 'anon' && turnCore.role !== 'anon'
+    const isAuthed =
+      (ctx.callerAuth?.kind === 'service' && turnCore.role !== 'anon') ||
+      (Boolean(turnCore.userId) && turnCore.userId !== 'anon' && turnCore.role !== 'anon')
 
     for (const name of effectiveKeys) {
       if (name === 'web_search') tools[name] = this.#webSearchTool(abortSignal)
@@ -234,7 +238,8 @@ export class ChatService {
               return wf.execute(safeInput, turnCore.userId, {
                 ...(abortSignal ? { signal: abortSignal } : {}),
                 role: turnCore.role,
-                ...(ctx.callerScopes !== undefined ? { scopes: ctx.callerScopes } : {})
+                ...(ctx.callerScopes !== undefined ? { scopes: ctx.callerScopes } : {}),
+                ...(ctx.callerAuth ? { callerAuth: ctx.callerAuth } : {})
               })
             })
         })
@@ -284,24 +289,22 @@ export class ChatService {
 
     const configuredTools = agent.tools ?? []
     const needsScopes = Boolean(agent.codeMode) || configuredTools.some((name) => Boolean(toolRegistry.get(name)?.scopes?.length))
+    const explicitScopes = opts?.callerScopes ?? opts?.callerAuth?.scopes
     const callerScopes =
-      opts?.callerScopes !== undefined
-        ? opts.callerScopes
+      explicitScopes !== undefined
+        ? explicitScopes
         : needsScopes
           ? await verifiedCore.code.resolveScopes(userId, role, undefined, opts?.abortSignal)
           : undefined
     const tools = this.#buildAgentToolsForTurn(
       configuredTools,
-      { corge: verifiedCore, chatId: opts?.chatId, abortSignal: opts?.abortSignal, callerScopes },
+      { corge: verifiedCore, chatId: opts?.chatId, abortSignal: opts?.abortSignal, callerScopes, ...(opts?.callerAuth ? { callerAuth: opts.callerAuth } : {}) },
       Boolean(agent.codeMode)
     )
     const allToolNames = Object.keys(tools)
     const dynamicBlock = buildDynamicContextBlock({
-      currentTimeIso: opts?.dynamicContext?.currentTimeIso ?? new Date().toISOString(),
-      recalledMemories: opts?.dynamicContext?.recalledMemories,
-      infobaseContextEntries: opts?.dynamicContext?.infobaseContextEntries,
-      stagedAttachmentSummaries: opts?.dynamicContext?.stagedAttachmentSummaries,
-      userContext: opts?.dynamicContext?.userContext
+      ...opts?.dynamicContext,
+      currentTimeIso: opts?.dynamicContext?.currentTimeIso ?? new Date().toISOString()
     })
 
     const systemInstructions: SystemModelMessage[] = [

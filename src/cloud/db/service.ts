@@ -1,4 +1,6 @@
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import type * as DrizzleOrm from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool, PoolConfig, QueryResultRow } from 'pg'
@@ -38,15 +40,29 @@ const drizzleCache = new Map<string, NodePgDatabase<Record<string, unknown>>>()
 const testDbOverrides = new Map<string, NodePgDatabase<Record<string, unknown>>>()
 let cachedSqlDeps: LazySqlDeps | undefined
 
+const requireSqlDep = (primaryReq: NodeRequire, mod: string): unknown => {
+  try {
+    return primaryReq(mod)
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'MODULE_NOT_FOUND') throw err
+    for (const req of [primaryReq, createRequire(join(process.cwd(), 'package.json'))]) {
+      try {
+        return createRequire(realpathSync(req.resolve('@corgelabs/corge')))(mod)
+      } catch {}
+    }
+    throw err
+  }
+}
+
 const loadSqlDeps = (): LazySqlDeps => {
   if (cachedSqlDeps) return cachedSqlDeps
-  const req = createRequire(import.meta.url || `${process.cwd()}/package.json`)
-  const pgMod = req('pg') as {
+  const req = createRequire(import.meta.url || join(process.cwd(), 'package.json'))
+  const pgMod = requireSqlDep(req, 'pg') as {
     Pool?: new (config?: PoolConfig) => Pool
     default?: { Pool?: new (config?: PoolConfig) => Pool }
   }
-  const drizzleNodePg = req('drizzle-orm/node-postgres') as { drizzle: LazySqlDeps['drizzlePg'] }
-  const drizzleOrm = req('drizzle-orm') as { sql: typeof DrizzleOrm.sql }
+  const drizzleNodePg = requireSqlDep(req, 'drizzle-orm/node-postgres') as { drizzle: LazySqlDeps['drizzlePg'] }
+  const drizzleOrm = requireSqlDep(req, 'drizzle-orm') as { sql: typeof DrizzleOrm.sql }
   const PoolCtor = pgMod.Pool ?? pgMod.default?.Pool
   if (!PoolCtor) throw new Error('Unable to load pg.Pool')
   cachedSqlDeps = { Pool: PoolCtor, drizzlePg: drizzleNodePg.drizzle, sql: drizzleOrm.sql }
