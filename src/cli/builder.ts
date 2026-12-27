@@ -6,6 +6,21 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build, type Plugin } from 'esbuild'
 import type { CorgeConfig } from '../config'
 
+export const resolveCliCommand = (
+  cmd: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath
+): { command: string; args: string[] } => {
+  if (platform === 'win32' && (cmd === 'npm' || cmd === 'npx')) {
+    const cliScript = join(dirname(execPath), 'node_modules', 'npm', 'bin', `${cmd}-cli.js`)
+    if (existsSync(cliScript)) {
+      return { command: execPath, args: [cliScript, ...args] }
+    }
+  }
+  return { command: cmd, args: [...args] }
+}
+
 export const getCorgeRootDir = (): string => {
   const currentFile = fileURLToPath(import.meta.url)
   const currentDir = dirname(currentFile)

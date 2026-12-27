@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { applicationDefault } from 'firebase-admin/app'
+import { resolveCliCommand } from './builder'
 
 const hasValue = (value: string | undefined): value is string => value != null && value.length > 0
 
@@ -88,7 +89,8 @@ export const runWithGcpEnv = async (
 ): Promise<number> => {
   const env = await getSecrets(secretNames, cwd)
   return new Promise<number>((resolve, reject) => {
-    const child = spawn(cmd[0]!, cmd.slice(1), {
+    const resolved = resolveCliCommand(cmd[0]!, cmd.slice(1))
+    const child = spawn(resolved.command, resolved.args, {
       cwd,
       env: { ...process.env, ...env },
       stdio: 'inherit'

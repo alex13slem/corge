@@ -1,12 +1,28 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
-import { corgeAliasPlugin, getCorgeRootDir } from './builder'
+import { corgeAliasPlugin, getCorgeRootDir, resolveCliCommand } from './builder'
 import { loadGcpSecrets } from './env'
 
+const resolveTscBin = (cwd: string): string | null => {
+  for (const base of [cwd, getCorgeRootDir()]) {
+    try {
+      const req = createRequire(join(base, 'package.json'))
+      return req.resolve('typescript/bin/tsc')
+    } catch {}
+  }
+  return null
+}
+
 export const runTypeCheck = (cwd = process.cwd()): void => {
-  const res = spawnSync('npx', ['tsc', '--noEmit'], { cwd, stdio: 'inherit' })
+  const tscBin = resolveTscBin(cwd)
+  const resolved = tscBin
+    ? { command: process.execPath, args: [tscBin, '--noEmit'] }
+    : resolveCliCommand('npx', ['tsc', '--noEmit'])
+  const res = spawnSync(resolved.command, resolved.args, { cwd, stdio: 'inherit' })
+  if (res.error) console.error(res.error.message)
   process.exitCode = res.status ?? 1
 }
 
@@ -86,7 +102,9 @@ export const unlinkCorge = (cwd = process.cwd()): void => {
     } catch {}
   }
   const args = hasPinned ? ['install'] : ['install', '@corgelabs/corge@latest']
-  const res = spawnSync('npm', args, { cwd, stdio: 'inherit' })
+  const resolved = resolveCliCommand('npm', args)
+  const res = spawnSync(resolved.command, resolved.args, { cwd, stdio: 'inherit' })
+  if (res.error) console.error(res.error.message)
   process.exitCode = res.status ?? 1
 }
 
