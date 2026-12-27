@@ -134,6 +134,7 @@ export class TaskWorkerEngine {
       })
     } catch (err) {
       await this.runInOwnerContext(ownerCtx, () => step.compensate())
+      if (this.#corge.errors.isCorgeHttpException(err)) throw err
       if (err instanceof this.#corge.errors.NonRetryableError) {
         return this.#corge.errors.httpError(400, err.message, err.code ?? 'NON_RETRYABLE_ERROR')
       }
