@@ -155,7 +155,7 @@ npx corge deploy prod  # Bundle + merge rules/indexes + deploy to GCP Cloud Func
 
 | Command | Description |
 | :--- | :--- |
-| **`npx corge init`** | Scaffolds a clean project (`tsconfig.json`, `firebase.json`, `.gitignore`, `src/index.ts`, `src/config/`, `src/routes/`, `src/services/`, `src/context/`, and sets `package.json` `"main": "dist/index.cjs"`). |
+| **`npx corge init`** | Scaffolds a clean project (`tsconfig.json`, `firebase.json`, `.gitignore`, `AGENTS.md`, `src/index.ts`, `src/config/`, `src/routes/`, `src/services/`, `src/context/`, and sets `package.json` `"main": "dist/index.cjs"`). |
 | **`npx corge dev`** | Loads `.env` + GCP Secret Manager secrets and starts a hot-reloading Hono server on `PORT` (`8080`). |
 | **`npx corge build`** | Bundles `src/index.ts` + `@corgelabs/corge` into `dist/index.cjs` (`node24`, CJS, sourcemaps). |
 | **`npx corge deploy <prod\|dev>`** | Verifies branch guard (`main`/`dev`), auto-provisions GCP APIs / Document AI OCR / `GEMINI_API_KEY` / Cloud Tasks shards, builds, merges Firestore/Storage rules & indexes, and deploys. |
@@ -163,6 +163,8 @@ npx corge deploy prod  # Bundle + merge rules/indexes + deploy to GCP Cloud Func
 | **`npx corge check`** | Runs `tsc --noEmit` in `<1s`. |
 | **`npx corge link [path]`** | Symlinks a local checkout of `corgelabs/corge` for live multi-repo editing (`corge unlink` restores npm). |
 | **`npx corge env [SECRET...] -- <cmd>`** | Runs any command with `.env` + specified (or configured) GCP Secret Manager secrets injected into `process.env`. |
+
+> **Note for `pnpm` / monorepos & AI coding agents:** `corge dev`, `corge build`, and `corge test` bundle via `corgeAliasPlugin`, which resolves `@corgelabs/corge` subpaths, `@routes/*` aliases, and transitive dependencies (`@hono/node-server`, `hono`, `zod`) from your app `cwd` first and then `@corgelabs/corge`'s real package root (`file://` in ESM). Do not add manual `esbuild` wrapper scripts or install transitive runtime deps directly.
 
 ---
 

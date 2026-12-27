@@ -90,6 +90,43 @@ export const unlinkCorge = (cwd = process.cwd()): void => {
   process.exitCode = res.status ?? 1
 }
 
+const CONSUMER_AGENTS_MD = [
+  '# Corge Consumer App — Agent Guide',
+  '',
+  '- **Single dependency & public entrypoints**: depend only on `@corgelabs/corge` (plus subpaths `@corgelabs/corge/sql` and `@corgelabs/corge/dpop`). Do not install transitive deps (`hono`, `@hono/node-server`, `esbuild`, `zod`) manually or import internal package paths.',
+  '- **Use the built-in `corge` CLI**: run `corge dev`, `corge build`, `corge check`, `corge test`, and `corge deploy` instead of custom `esbuild` wrappers or hand-rolled local servers. The CLI bundles with `corgeAliasPlugin`, which resolves subpaths, `@config/@routes/@services/@utils/*` aliases, and transitive bare imports (including under strict `pnpm` isolation).',
+  '- **Declarative registration**: define collections, routes, agents, webhooks, plans, products, and cloud bindings with pure `corge.define.*` builders and register them in `corge.createApp(...)`.',
+  '- **Reference**: read `node_modules/@corgelabs/corge/docs/SPEC.md` (`@corgelabs/corge/spec`) for the full SDK & route spec.',
+  ''
+].join('\n')
+
+const CONSUMER_TSCONFIG = JSON.stringify(
+  {
+    extends: '@corgelabs/corge/tsconfig.base.json',
+    compilerOptions: {
+      paths: {
+        '@routes/*': ['./src/routes/*'],
+        '@services/*': ['./src/services/*'],
+        '@utils/*': ['./src/utils/*'],
+        '@config/*': ['./src/config/*']
+      }
+    },
+    include: ['src/**/*.ts']
+  },
+  null,
+  2
+) + '\n'
+
+const CONSUMER_FIREBASE_JSON = JSON.stringify(
+  {
+    functions: [{ source: '.', codebase: 'dev', runtime: 'nodejs24' }],
+    firestore: [{ database: '(default)', rules: 'firestore.rules', indexes: 'firestore.indexes.json' }],
+    storage: [{ bucket: 'default', rules: 'storage.rules' }]
+  },
+  null,
+  2
+) + '\n'
+
 export const initConsumerProject = (cwd = process.cwd()): void => {
   mkdirSync(join(cwd, 'src/config'), { recursive: true })
   mkdirSync(join(cwd, 'src/routes'), { recursive: true })
@@ -104,39 +141,8 @@ export const initConsumerProject = (cwd = process.cwd()): void => {
     }
   }
 
-  writeIfMissing(
-    'tsconfig.json',
-    JSON.stringify(
-      {
-        extends: '@corgelabs/corge/tsconfig.base.json',
-        compilerOptions: {
-          paths: {
-            '@routes/*': ['./src/routes/*'],
-            '@services/*': ['./src/services/*'],
-            '@utils/*': ['./src/utils/*'],
-            '@config/*': ['./src/config/*']
-          }
-        },
-        include: ['src/**/*.ts']
-      },
-      null,
-      2
-    ) + '\n'
-  )
-
-  writeIfMissing(
-    'firebase.json',
-    JSON.stringify(
-      {
-        functions: [{ source: '.', codebase: 'dev', runtime: 'nodejs24' }],
-        firestore: [{ database: '(default)', rules: 'firestore.rules', indexes: 'firestore.indexes.json' }],
-        storage: [{ bucket: 'default', rules: 'storage.rules' }]
-      },
-      null,
-      2
-    ) + '\n'
-  )
-
+  writeIfMissing('tsconfig.json', CONSUMER_TSCONFIG)
+  writeIfMissing('firebase.json', CONSUMER_FIREBASE_JSON)
   writeIfMissing(
     'src/index.ts',
     [
@@ -146,11 +152,11 @@ export const initConsumerProject = (cwd = process.cwd()): void => {
       ''
     ].join('\n')
   )
-
   writeIfMissing(
     '.gitignore',
     ['node_modules/', 'dist/', '.corge/', '.env', '*.local', 'firebase-debug.log', '.DS_Store', ''].join('\n')
   )
+  writeIfMissing('AGENTS.md', CONSUMER_AGENTS_MD)
 
   const pkgPath = join(cwd, 'package.json')
   if (existsSync(pkgPath)) {

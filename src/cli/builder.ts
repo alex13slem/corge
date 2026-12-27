@@ -63,6 +63,12 @@ const resolveWithExtensions = (basePath: string): string | undefined => {
   return undefined
 }
 
+/**
+ * Shared esbuild resolver for `corge dev`, `corge build`, `corge test`, and `probeConsumerConfig`.
+ * Resolves `@corgelabs/corge` subpaths, `@config|@routes|@services|@utils/*` aliases, and transitive
+ * bare imports: consumer `cwd` first, then `@corgelabs/corge` `realpathSync` root as `file://` in ESM
+ * (safe under strict `pnpm` isolation). Do not duplicate per-command `createRequire` hacks.
+ */
 export const corgeAliasPlugin = (cwd = process.cwd()): Plugin => {
   const builtinSet = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)])
   const cwdReq = createRequire(join(cwd, 'package.json'))
