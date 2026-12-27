@@ -12,6 +12,7 @@ import {
   type WorkflowContext,
   type WorkflowRuntimeEntry
 } from './schema'
+import { assertInMemoryTasksAllowed, cancelInMemoryTask, getInMemoryTask } from './memory'
 import { TaskStepsEngine } from './steps'
 import { resolveTaskDeadline } from './utils'
 import { TaskWatcherEngine } from './watcher'
@@ -45,9 +46,46 @@ export class TasksService {
     }
   }
 
+  #assertInMemoryAllowed = (): void => {
+    assertInMemoryTasksAllowed(CORGE_CONFIG.tasks.useCloudTasks, (msg) =>
+      this.#corge.errors.httpError(500, msg, 'TASKS_CONFIG_ERROR')
+    )
+  }
+
+  #abortAndCompensateActive = async (
+    taskId: string,
+    nextEpoch: number,
+    preActiveExec?: ReturnType<TaskWorkerEngine['getActiveTaskExecution']>
+  ): Promise<void> => {
+    const activeExec = preActiveExec ?? this.#worker.getActiveTaskExecution(taskId)
+    if (!activeExec) return
+    activeExec.controller.abort(
+      new StaleWorkerEpochError(`Task ${taskId} cancelled by caller`, {
+        taskId,
+        claimedEpoch: activeExec.claimedEpoch,
+        actualEpoch: nextEpoch
+      })
+    )
+    try {
+      const freshCompCtx = {
+        ...activeExec,
+        wfCtx: { ...activeExec.wfCtx, signal: new AbortController().signal }
+      }
+      await this.#worker.runInOwnerContext(freshCompCtx, () => activeExec.step.compensate())
+    } catch (compErr) {
+      console.error(`[tasks.cancel:${taskId}] active compensation error:`, compErr)
+    }
+  }
+
   status = async <O = unknown>(taskId: string): Promise<TaskStatusRecord<O>> => {
     if (!isSafeFirestoreDocId(taskId)) {
       return this.#corge.errors.httpError(400, 'Invalid taskId', 'VALIDATION_ERROR')
+    }
+    if (CORGE_CONFIG.tasks.inMemory) {
+      this.#assertInMemoryAllowed()
+      const mem = getInMemoryTask(taskId)
+      this.#assertTaskOwnership(mem ? { ...mem } : undefined)
+      return mem as TaskStatusRecord<O>
     }
     const isDev = Boolean(this.#corge.env.isDev)
     const snap = await this.#corge.db.firestore(isDev).collection('_tasks').doc(taskId).get()
@@ -118,6 +156,12 @@ export class TasksService {
     }
     if (containsClaimCheckKey(payload)) {
       return this.#corge.errors.httpError(400, 'Reserved field "__claimCheck" is not allowed in signal payload', 'BAD_REQUEST')
+    }
+    if (CORGE_CONFIG.tasks.inMemory) {
+      this.#assertInMemoryAllowed()
+      const mem = getInMemoryTask(taskId)
+      this.#assertTaskOwnership(mem ? { ...mem } : undefined)
+      return this.#corge.errors.httpError(501, 'Task signals are not supported in tasks.inMemory mode', 'NOT_IMPLEMENTED')
     }
     const isDev = Boolean(this.#corge.env.isDev)
     const db = this.#corge.db.firestore(isDev)
@@ -223,6 +267,13 @@ export class TasksService {
     if (!isSafeFirestoreDocId(taskId)) {
       return this.#corge.errors.httpError(400, 'Invalid taskId', 'VALIDATION_ERROR')
     }
+    if (CORGE_CONFIG.tasks.inMemory) {
+      this.#assertInMemoryAllowed()
+      const preActiveExec = this.#worker.getActiveTaskExecution(taskId)
+      const res = cancelInMemoryTask(taskId, CORGE_CONFIG.tasks.ttlMs, this.#assertTaskOwnership)
+      if (!res.alreadyTerminal) await this.#abortAndCompensateActive(taskId, res.nextEpoch, preActiveExec)
+      return { taskId, status: res.status }
+    }
     const isDev = Boolean(this.#corge.env.isDev)
     const db = this.#corge.db.firestore(isDev)
     const docRef = db.collection('_tasks').doc(taskId)
@@ -257,25 +308,7 @@ export class TasksService {
 
     if (txResult.alreadyTerminal) return { taskId, status: txResult.status }
 
-    const activeExec = preActiveExec ?? this.#worker.getActiveTaskExecution(taskId)
-    if (activeExec) {
-      activeExec.controller.abort(
-        new StaleWorkerEpochError(`Task ${taskId} cancelled by caller`, {
-          taskId,
-          claimedEpoch: activeExec.claimedEpoch,
-          actualEpoch: txResult.nextEpoch
-        })
-      )
-      try {
-        const freshCompCtx = {
-          ...activeExec,
-          wfCtx: { ...activeExec.wfCtx, signal: new AbortController().signal }
-        }
-        await this.#worker.runInOwnerContext(freshCompCtx, () => activeExec.step.compensate())
-      } catch (compErr) {
-        console.error(`[tasks.cancel:${taskId}] active compensation error:`, compErr)
-      }
-    }
+    await this.#abortAndCompensateActive(taskId, txResult.nextEpoch, preActiveExec)
 
     const freshSnap = await docRef.get().catch(() => null)
     const freshData = (freshSnap?.data() as Record<string, unknown> | undefined) ?? txResult.data

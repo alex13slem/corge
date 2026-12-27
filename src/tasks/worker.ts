@@ -10,6 +10,7 @@ import type {
   ActiveTaskExecution, ActiveWorkflowStore, DispatchWorkflowOptions, ExecuteWorkflowTaskOptions,
   StepRunner, TaskRecord, TaskYieldSignal, WorkflowContext, WorkflowRuntimeEntry, WorkflowTaskPayload
 } from './schema'
+import { assertInMemoryTasksAllowed, classifyInMemoryError, createInMemoryTaskId, createLinkedAbortController, runInMemoryDispatch } from './memory'
 import type { TaskStepsEngine } from './steps'
 import {
   claimTaskEpochTx, commitTaskCompensatingTx, commitTaskCompletionTx, commitTaskErrorTx,
@@ -114,18 +115,19 @@ export class TaskWorkerEngine {
 
   #dispatchInline = async <I, O>(
     workflowName: string, mode: RouteMode, deadline: number, userId: EntryId, userRole: DbRole,
-    fn: (input: I, step: StepRunner) => Promise<O>, params: I, signal?: AbortSignal
+    fn: (input: I, step: StepRunner) => Promise<O>, params: I, signal?: AbortSignal, taskId = 'inline'
   ): Promise<O> => {
     const env = this.#corge.env
     const now = Date.now()
+    const { controller, dispose } = createLinkedAbortController(signal)
     const wfCtx: WorkflowContext = {
-      taskId: 'inline', workflowName, attempt: 1, startedAt: now,
-      deadlineMs: now + deadline * 1000, signal: signal ?? new AbortController().signal
+      taskId, workflowName, attempt: 1, startedAt: now, deadlineMs: now + deadline * 1000, signal: controller.signal
     }
     const step = this.#steps.createStepRunner(mode, undefined, {}, undefined, {
       isDev: env.isDev, workflowContext: wfCtx, canYield: false
     })
     const ownerCtx = { wfCtx, step, env, userId, userRole }
+    if (taskId !== 'inline') this.registerActiveTaskExecution({ taskId, step, controller, claimedEpoch: 0, env, userId, userRole, wfCtx })
     try {
       return await this.runInOwnerContext(ownerCtx, async () => {
         const result = await fn(params, step)
@@ -138,6 +140,9 @@ export class TaskWorkerEngine {
         return this.#corge.errors.httpError(400, err.message, err.code ?? 'NON_RETRYABLE_ERROR')
       }
       return this.#corge.errors.httpError(502, err instanceof Error ? err.message : String(err), 'WORKFLOW_ERROR')
+    } finally {
+      dispose()
+      if (taskId !== 'inline') this.unregisterActiveTaskExecution(taskId, step)
     }
   }
 
@@ -205,14 +210,23 @@ export class TaskWorkerEngine {
       this.#corge.internals.auth.resolveUserRole(uid)
     )
 
-    const db = this.#corge.db.firestore(env.isDev)
     const deterministicId = opts?.dedupeKey
       ? `dedupe_${createHash('sha256').update(`${workflowName}:${userId}:${opts.dedupeKey}`).digest('hex').slice(0, 24)}`
       : undefined
-
+    if (CORGE_CONFIG.tasks.inMemory) {
+      assertInMemoryTasksAllowed(CORGE_CONFIG.tasks.useCloudTasks, (m) => this.#corge.errors.httpError(500, m, 'TASKS_CONFIG_ERROR'))
+      const taskId = createInMemoryTaskId(deterministicId)
+      const classifyError = (err: unknown) => classifyInMemoryError(err, this.#corge.errors.isCorgeHttpException, this.#corge.errors.isNonRetryableError)
+      return runInMemoryDispatch({
+        taskId, workflowName, userId, userRole, ttlMs: CORGE_CONFIG.tasks.ttlMs, wait: opts?.wait !== false, classifyError,
+        run: () => this.#dispatchInline(workflowName, mode, deadline, userId, userRole, fn, params, opts?.signal, taskId),
+        onForbidden: () => this.#corge.errors.httpError(403, 'Forbidden', 'FORBIDDEN'), onCancelled: () => this.#corge.errors.httpError(409, 'Workflow task cancelled', 'TASK_CANCELLED')
+      })
+    }
     if (!useQueue && opts?.wait !== false && !deterministicId && opts?.maxWaitMs === undefined) {
       return this.#dispatchInline(workflowName, mode, deadline, userId, userRole, fn, params, opts?.signal)
     }
+    const db = this.#corge.db.firestore(env.isDev)
 
     const docRef = deterministicId ? db.collection('_tasks').doc(deterministicId) : db.collection('_tasks').doc()
     const taskId = docRef.id
