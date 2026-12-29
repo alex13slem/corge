@@ -303,7 +303,7 @@ export class PaymentProviderClient {
   }
 
   createPaddleCheckoutTransaction = async (
-    providerCustomerId: string, item: ResolvedPurchaseItem, fallbackUrl: string, idemKey?: string
+    providerCustomerId: string, item: ResolvedPurchaseItem, fallbackUrl: string, idemKey?: string, locale?: string
   ): Promise<{ txnId: string; url: string; subscriptionId?: string }> => {
     const pCfg = this.#corge.config.payments.paddle
     const configuredCheckoutUrl = resolveEnvScopedKey(pCfg.checkoutUrl, Boolean(this.#corge.env.isDev))
@@ -320,7 +320,10 @@ export class PaymentProviderClient {
       idemKey
     )
     const txnId = String(res.id ?? `txn_${Date.now()}`)
-    const url = String(res.checkout?.url ?? appendQueryParam(fallbackUrl, '_ptxn', txnId))
+    let url = String(res.checkout?.url ?? appendQueryParam(fallbackUrl, '_ptxn', txnId))
+    if (locale && !/[?&]locale=/.test(url)) {
+      url = appendQueryParam(url, 'locale', locale)
+    }
     const subscriptionId = typeof res.subscription_id === 'string' ? res.subscription_id : undefined
     return { txnId, url, ...(subscriptionId ? { subscriptionId } : {}) }
   }

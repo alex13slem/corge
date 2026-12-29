@@ -130,12 +130,20 @@ export const customLineItemSchema = z.object({
 })
 export type CustomLineItem = z.input<typeof customLineItemSchema>
 
+export const paymentLocaleSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(20)
+  .regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/, 'Invalid BCP 47 locale')
+
 export const createCheckoutInput = z
   .object({
     product: z.string().optional(),
     plan: z.string().optional(),
     custom: customLineItemSchema.optional(),
     quantity: z.number().int().positive().default(1),
+    locale: paymentLocaleSchema.optional(),
     successUrl: z.string().url().optional(),
     cancelUrl: z.string().url().optional(),
     idempotencyKey: z.string().max(200).optional(),
@@ -160,6 +168,7 @@ export const createPaymentLinkInput = z
     plan: z.string().optional(),
     custom: customLineItemSchema.optional(),
     quantity: z.number().int().positive().default(1),
+    locale: paymentLocaleSchema.optional(),
     returnUrl: z.string().url().optional(),
     idempotencyKey: z.string().max(200).optional(),
     metadata: z.record(z.string(), z.string()).optional()
@@ -227,6 +236,7 @@ export type ChargeResult = z.infer<typeof chargeResultSchema>
 
 export const subscribeInput = z.object({
   plan: z.string().min(1),
+  locale: paymentLocaleSchema.optional(),
   returnUrl: z.string().url().optional(),
   idempotencyKey: z.string().max(200).optional(),
   metadata: z.record(z.string(), z.string()).optional()
