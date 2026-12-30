@@ -61,7 +61,7 @@ export class PaymentsBillingEngine {
     const idemKey = idempotencyPaymentKey('chk', parsed.idempotencyKey, userId)
 
     return this.#providers.runWithFailover(opts?.provider, async (provider) => {
-      const { providerCustomerId } = await this.#subs.ensureCustomer(userId, provider)
+      const { providerCustomerId } = await this.#subs.ensureCustomer(userId, provider, parsed.locale)
       if (this.#providers.getCreds(provider).isSyntheticDev) {
         const checkoutId = `chk_dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
         return { checkoutId, url: appendQueryParam(successUrl, 'session_id', checkoutId), provider }
@@ -75,6 +75,7 @@ export class PaymentsBillingEngine {
             customer: providerCustomerId,
             success_url: successUrl,
             cancel_url: cancelUrl,
+            ...(parsed.locale ? { locale: parsed.locale } : {}),
             line_items: [buildStripeLineItem(item)],
             metadata: item.metadata,
             ...(item.kind === 'plan'
@@ -94,7 +95,13 @@ export class PaymentsBillingEngine {
         const res = await this.#providers.dodoCall(
           'POST',
           '/checkouts',
-          { customer: { customer_id: providerCustomerId }, return_url: successUrl, ...buildDodoCartOrCustom(item), metadata: item.metadata },
+          {
+            customer: { customer_id: providerCustomerId },
+            return_url: successUrl,
+            ...(parsed.locale ? { customization: { force_language: parsed.locale } } : {}),
+            ...buildDodoCartOrCustom(item),
+            metadata: item.metadata
+          },
           idemKey
         )
         const checkoutId = String(res.checkout_id ?? res.session_id ?? res.id ?? `chk_${Date.now()}`)
@@ -104,7 +111,7 @@ export class PaymentsBillingEngine {
           provider: 'dodo'
         }
       }
-      const { txnId, url } = await this.#providers.createPaddleCheckoutTransaction(providerCustomerId, item, successUrl, idemKey)
+      const { txnId, url } = await this.#providers.createPaddleCheckoutTransaction(providerCustomerId, item, successUrl, idemKey, parsed.locale)
       return { checkoutId: txnId, url, provider: 'paddle' }
     })
   }
@@ -114,7 +121,8 @@ export class PaymentsBillingEngine {
     providerCustomerId: string,
     item: ResolvedPurchaseItem,
     returnUrl: string,
-    idemKey?: string
+    idemKey?: string,
+    locale?: string
   ): Promise<PaymentLinkResult> => {
     if (this.#providers.getCreds(provider).isSyntheticDev) {
       const paymentLinkId = `pl_dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
@@ -163,7 +171,7 @@ export class PaymentsBillingEngine {
         provider: 'dodo'
       }
     }
-    const { txnId, url } = await this.#providers.createPaddleCheckoutTransaction(providerCustomerId, item, returnUrl, idemKey)
+    const { txnId, url } = await this.#providers.createPaddleCheckoutTransaction(providerCustomerId, item, returnUrl, idemKey, locale)
     return { paymentLinkId: txnId, url, provider: 'paddle' }
   }
 
@@ -176,8 +184,8 @@ export class PaymentsBillingEngine {
     )
     const idemKey = idempotencyPaymentKey('pl', parsed.idempotencyKey, userId)
     return this.#providers.runWithFailover(opts?.provider, async (provider) => {
-      const { providerCustomerId } = await this.#subs.ensureCustomer(userId, provider)
-      return this.#createProviderPaymentLink(provider, providerCustomerId, item, returnUrl, idemKey)
+      const { providerCustomerId } = await this.#subs.ensureCustomer(userId, provider, parsed.locale)
+      return this.#createProviderPaymentLink(provider, providerCustomerId, item, returnUrl, idemKey, parsed.locale)
     })
   }
 

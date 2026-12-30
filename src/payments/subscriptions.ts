@@ -52,7 +52,7 @@ export class PaymentsSubscriptionsEngine {
   }
 
   #createProviderCustomer = async (
-    userId: EntryId, provider: PaymentProvider, doc: SelectModel<'payment_customer'>
+    userId: EntryId, provider: PaymentProvider, doc: SelectModel<'payment_customer'>, locale?: string
   ): Promise<string> => {
     let providerCustomerId = `cus_dev_${provider}_${userId}`
     if (this.#providers.getCreds(provider).isSyntheticDev) return providerCustomerId
@@ -83,7 +83,9 @@ export class PaymentsSubscriptionsEngine {
     }
     try {
       const created = await this.#providers.paddleCall(
-        'POST', '/customers', { email: fallbackEmail, name: fallbackName, custom_data: { userId } }, custIdemKey
+        'POST', '/customers',
+        { email: fallbackEmail, name: fallbackName, ...(locale ? { locale } : {}), custom_data: { userId } },
+        custIdemKey
       )
       return String(created.id ?? providerCustomerId)
     } catch (err) {
@@ -104,7 +106,7 @@ export class PaymentsSubscriptionsEngine {
   }
 
   ensureCustomer = async (
-    userId: EntryId, provider: PaymentProvider
+    userId: EntryId, provider: PaymentProvider, locale?: string
   ): Promise<{ doc: SelectModel<'payment_customer'>; providerCustomerId: string }> =>
     this.#corge.internals.resilience.singleflight(
       `pay_cust:${provider}:${userId}`,
@@ -134,7 +136,7 @@ export class PaymentsSubscriptionsEngine {
         const existingCusId = doc[custField]
         if (existingCusId) return { doc, providerCustomerId: existingCusId }
 
-        const providerCustomerId = await this.#createProviderCustomer(userId, provider, doc)
+        const providerCustomerId = await this.#createProviderCustomer(userId, provider, doc, locale)
         await this.#corge.internals.resilience.acquireLimit('firestore')
         const updated = await db.runTransaction(async (tx) => {
           const snap = await tx.get(custRef)
@@ -179,11 +181,11 @@ export class PaymentsSubscriptionsEngine {
     provider: PaymentProvider, userId: EntryId, providerCustomerId: string,
     existingDoc: SelectModel<'payment_customer'>,
     plan: PlanDefinition & { id: string; quota: PlanQuotaSpec },
-    item: ResolvedPurchaseItem, returnUrl: string, idemKey?: string
+    item: ResolvedPurchaseItem, returnUrl: string, idemKey?: string, locale?: string
   ): Promise<SubscribeResult> => {
     const keepExistingActive = existingDoc.subscriptionStatus === 'active' || existingDoc.subscriptionStatus === 'trialing'
     if (provider === 'paddle') {
-      const { txnId, url, subscriptionId: pSubId } = await this.#providers.createPaddleCheckoutTransaction(providerCustomerId, item, returnUrl, idemKey)
+      const { txnId, url, subscriptionId: pSubId } = await this.#providers.createPaddleCheckoutTransaction(providerCustomerId, item, returnUrl, idemKey, locale)
       if (!keepExistingActive && pSubId) {
         await this.#corge.db.update('payment_customer', userId, { subscriptionId: pSubId, subscriptionStatus: 'none', activeProvider: 'paddle' }, { bypassRbac: true })
       }
@@ -194,7 +196,8 @@ export class PaymentsSubscriptionsEngine {
         'POST', '/checkout/sessions',
         {
           mode: 'subscription', customer: providerCustomerId, success_url: returnUrl, cancel_url: returnUrl,
-          line_items: [buildStripeLineItem(item)], metadata: item.metadata, subscription_data: { metadata: item.metadata }
+          ...(locale ? { locale } : {}), line_items: [buildStripeLineItem(item)],
+          metadata: item.metadata, subscription_data: { metadata: item.metadata }
         },
         idemKey
       )
@@ -250,7 +253,7 @@ export class PaymentsSubscriptionsEngine {
     return this.#providers.runWithFailover(
       opts?.provider,
       async (provider) => {
-        const { doc: existingDoc, providerCustomerId } = await this.ensureCustomer(userId, provider)
+        const { doc: existingDoc, providerCustomerId } = await this.ensureCustomer(userId, provider, parsed.locale)
         const existingPlan = existingDoc.planId ? getPlanDefinition(existingDoc.planId) : undefined
         const hasActivePaidSub = Boolean(
           existingDoc.subscriptionId &&
@@ -275,7 +278,7 @@ export class PaymentsSubscriptionsEngine {
           return { subscriptionId, planId: plan.id, status: 'active', provider }
         }
         const item = this.#resolveItem({ plan: plan.id, metadata: parsed.metadata }, userId)
-        return this.#createProviderSubscription(provider, userId, providerCustomerId, existingDoc, plan, item, returnUrl, idemKey)
+        return this.#createProviderSubscription(provider, userId, providerCustomerId, existingDoc, plan, item, returnUrl, idemKey, parsed.locale)
       },
       { allowAmbiguousTimeout: false }
     )
